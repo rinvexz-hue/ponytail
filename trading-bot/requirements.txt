@@ -1,0 +1,4 @@
+ccxt==4.5.94
+pandas==3.0.5
+numpy==2.5.3
+PyYAML>=6

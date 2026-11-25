@@ -1,0 +1,7 @@
+data/
+results/
+state/
+journal.sqlite
+heartbeat
+.env
+__pycache__/

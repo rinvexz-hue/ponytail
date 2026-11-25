@@ -1,0 +1,8 @@
+services:
+  bot:
+    build: .
+    restart: always          # herstart na crash of reboot
+    env_file: .env           # sleutels staan ALLEEN hier
+    volumes:
+      - ./state:/app/state   # journaal blijft bewaard bij herstart
+      - ./config.yaml:/app/config.yaml:ro

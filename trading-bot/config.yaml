@@ -1,0 +1,45 @@
+# ============================================================
+#  Instellingen van de tradingbot. Alles hier is gewoon tekst die je mag aanpassen.
+#  Na een wijziging: bot herstarten (docker compose restart).
+# ============================================================
+
+# paper = oefenen met nep-geld op echte Kraken-koersen.   live = echt geld.
+mode: paper
+
+# Echt geld gaat pas aan als hier LETTERLIJK "go live" staat EN mode: live.
+go_live: ""
+
+exchange: kraken
+symbols: [BTC/EUR, ETH/EUR, SOL/EUR]
+timeframe: 4h
+
+# Startkapitaal voor de oefen-modus (euro).
+paper_capital_eur: 10000
+
+# ---------------- Strategie (uit de backtest, zie RESULTATEN.md) ----------------
+strategy:
+  entry_n: 20        # kopen als de koers boven de hoogste prijs van de laatste 20 candles (3,3 dag) sluit
+  atr_n: 14          # ATR = gemiddelde beweeglijkheid over 14 candles
+  atr_mult: 5        # stop ligt 5x ATR onder de hoogste slotkoers sinds instap (schuift alleen omhoog)
+  regime_days: 200   # MARKT-SCHAKELAAR: alleen kopen als de koers boven het 200-daags gemiddelde staat
+  regime_exit: false # true = ook direct verkopen als de markt omslaat. Getest: kost ~1% rendement per jaar
+  shorts: false      # dalende markt shorten. Getest: verliest geld buiten de trainingsdata. Uit laten.
+
+# ---------------- Risico (Shield). Deze regels kan geen enkel ander onderdeel omzeilen ----------------
+risk:
+  risk: 0.01             # 1% van je vermogen verlies je maximaal als een stop geraakt wordt
+  heat: 0.03             # max 3% risico tegelijk open (alle posities samen)
+  max_alloc: 0.5         # max 50% van je vermogen in één munt
+  max_gross: 1.0         # nooit meer dan 100% belegd (geen lening/hefboom)
+  day_stop: 0.03         # -3% op een dag: rest van de dag geen nieuwe aankopen
+  week_stop: 0.06        # -6% in een week: geen nieuwe aankopen tot volgende week
+  max_losses_in_row: 3   # 3 verliezen op rij: rest van de dag geen nieuwe aankopen
+  kill_dd: 0.20          # -20% vanaf de top: alles verkopen, bot stopt, jij beslist
+
+# Kosten voor de oefen-modus (Kraken Pro laagste tier taker; controleer kraken.com/features/fee-schedule)
+costs:
+  fee: 0.004
+  slippage: 0.0005
+
+# Dagelijks rapport via Telegram na de candle van dit uur (UTC). 8 = 09:00/10:00 Nederlandse tijd.
+report_hour_utc: 8
