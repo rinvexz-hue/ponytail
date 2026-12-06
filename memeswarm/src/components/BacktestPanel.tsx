@@ -6,6 +6,7 @@ import type { Granularity } from '../lib/historicalData'
 import { discoverKrakenAssets, fetchKrakenOHLC } from '../lib/krakenData'
 import type { KrakenAsset, KrakenGranularity } from '../lib/krakenData'
 import { Sparkline } from './Sparkline'
+import { useSwarmStore } from '../store'
 import { formatPct, formatSigned, formatUsd } from '../lib/format'
 
 const DAY_PRESETS = [
@@ -17,15 +18,21 @@ const DAY_PRESETS = [
 
 const KRAKEN_GRANULARITY_OPTIONS: KrakenGranularity[] = ['5m', '15m', '1h', '4h', '1d']
 
-// ponytail: each basket asset needs its OWN paginated OHLC fetch (unlike the
-// live ticker, Kraken's OHLC endpoint takes one pair per call) — an
-// unbounded basket size would mean dozens of HTTP round trips per backtest
-// run. This caps it well under Kraken's public rate-limit budget. Upgrade
-// path: rank the discovered roster by real 24h volume (would need
-// fetchKrakenTicker to also return volume) and default to the most liquid
-// N instead of the current alphabetical-first-N.
-const MAX_BASKET_ASSETS = 15
-const DEFAULT_BASKET_ASSETS = 10
+// Each basket asset needs its own OHLC call (Kraken's OHLC endpoint takes one
+// pair per call), so the basket is capped well inside the public rate limit.
+const MAX_BASKET_ASSETS = 16
+const DEFAULT_BASKET_ASSETS = 12
+
+// Kraken serves at most the last 720 candles per pair, whatever `since` asks
+// for — 1h covers 30 days, 4h 120, 1d about two years. A longer window at a
+// finer candle would silently come back truncated, so step up to the finest
+// candle size that actually covers the requested days.
+const KRAKEN_MINUTES: Record<KrakenGranularity, number> = { '5m': 5, '15m': 15, '1h': 60, '4h': 240, '1d': 1440 }
+function fitKrakenGranularity(days: number, chosen: KrakenGranularity): KrakenGranularity {
+  const fits = (g: KrakenGranularity) => (days * 1440) / KRAKEN_MINUTES[g] <= 720
+  if (fits(chosen)) return chosen
+  return KRAKEN_GRANULARITY_OPTIONS.find((g) => KRAKEN_MINUTES[g] >= KRAKEN_MINUTES[chosen] && fits(g)) ?? '1d'
+}
 
 export function BacktestPanel() {
   const [mode, setMode] = useState<'basket' | 'single'>('basket')
@@ -42,6 +49,8 @@ export function BacktestPanel() {
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<BacktestResult | null>(null)
   const [history, setHistory] = useState<BacktestResult[]>([])
+  const [note, setNote] = useState<string | null>(null)
+  const liquidUniverse = useSwarmStore((s) => s.universe)
 
   // Kraken's tradable roster isn't known until we ask it — discovered once,
   // shared by both BASKET mode (takes the first N) and SINGLE mode's Kraken
@@ -67,10 +76,15 @@ export function BacktestPanel() {
         setError(krakenAssetsError ?? 'Kraken asset list not loaded yet')
         return
       }
-      const basket = krakenAssets.slice(0, basketCount)
+      // The same liquid universe the live engine trades (top pairs by 24h
+      // USD volume); alphabetical only until the live engine has ranked it.
+      const liquid = liquidUniverse.map((u) => krakenAssets.find((a) => a.label === u.symbol)).filter((a): a is KrakenAsset => !!a)
+      const basket = (liquid.length > 0 ? liquid : krakenAssets).slice(0, basketCount)
+      const gran = fitKrakenGranularity(days, krakenGranularity)
+      setNote(gran !== krakenGranularity ? `Using ${gran} candles — Kraken serves at most 720 per pair, so ${krakenGranularity} can't cover ${days} days.` : null)
       setError(null)
       setRunning(true)
-      Promise.allSettled(basket.map((a) => fetchKrakenOHLC(a.pairKey, krakenGranularity, days)))
+      Promise.allSettled(basket.map((a) => fetchKrakenOHLC(a.pairKey, gran, days)))
         .then((results) => {
           const assets: RealBasketAsset[] = []
           let msPerCandle = 0
@@ -104,7 +118,9 @@ export function BacktestPanel() {
         setRunning(false)
         return
       }
-      fetchKrakenOHLC(asset.pairKey, krakenGranularity, days)
+      const gran = fitKrakenGranularity(days, krakenGranularity)
+      setNote(gran !== krakenGranularity ? `Using ${gran} candles — Kraken serves at most 720 per pair, so ${krakenGranularity} can't cover ${days} days.` : null)
+      fetchKrakenOHLC(asset.pairKey, gran, days)
         .then(({ candles, msPerCandle }) => {
           const res = runBacktestOnRealCandles(candles, msPerCandle, asset.label)
           setResult(res)
@@ -117,6 +133,7 @@ export function BacktestPanel() {
       return
     }
 
+    setNote(null)
     const asset = REAL_DATA_ASSETS.find((a) => a.pair === symbol) ?? REAL_DATA_ASSETS[0]
     fetchHistoricalCloses(asset.pair, days, granularity)
       .then(({ candles, msPerCandle }) => {
@@ -132,7 +149,7 @@ export function BacktestPanel() {
 
   return (
     <section className="px-4 pb-6 sm:px-6">
-      <div className="rounded-lg border border-void-border bg-void-panel p-4 shadow-panel sm:p-6">
+      <div className="panel p-4 sm:p-6">
         <h2 className="mb-1 font-mono text-xs font-semibold tracking-widest text-slate-400">BACKTEST</h2>
         <p className="mb-3 font-mono text-[10px] leading-snug text-slate-600">
           {mode === 'basket' ? (
@@ -348,6 +365,8 @@ export function BacktestPanel() {
           </div>
         )}
 
+        {note && <p className="mt-2 font-mono text-[10px] text-amber-soft">{note}</p>}
+
         {error && (
           <p className="mt-2 font-mono text-[10px] text-loss">
             {error} — {source === 'kraken' || mode === 'basket' ? 'Kraken' : 'Binance'} may not list this pair, or
@@ -377,6 +396,11 @@ export function BacktestPanel() {
                 positive={result.totalPnl >= 0}
               />
               <Stat label="HIT RATE" value={`${result.hitRatePct.toFixed(1)}% · ${result.wins}W/${result.losses}L`} />
+              <Stat
+                label="PROFIT FACTOR"
+                value={Number.isFinite(result.profitFactor) ? result.profitFactor.toFixed(2) : '∞'}
+                positive={result.wins + result.losses > 0 ? result.profitFactor > 1 : undefined}
+              />
               <Stat label="SHARPE" value={result.sharpe.toFixed(2)} />
               <Stat label="MAX DRAWDOWN" value={`${result.maxDrawdownPct.toFixed(1)}%`} />
               <Stat label="BEST / WORST TRADE" value={`${formatSigned(result.bestTradePnl)} / ${formatSigned(result.worstTradePnl)}`} />
@@ -385,7 +409,7 @@ export function BacktestPanel() {
               <Stat label="KILL-SWITCH BLOCKS" value={result.killSwitchBlocks.toLocaleString('en-US')} positive={result.killSwitchBlocks === 0} />
             </div>
             <div className="mt-3">
-              <Sparkline data={result.equityCurve} color={result.totalPnl >= 0 ? '#22c55e' : '#ef4444'} height={40} />
+              <Sparkline data={result.equityCurve} color={result.totalPnl >= 0 ? '#22c55e' : '#ef4444'} height={56} animate />
             </div>
             <p className="mt-1 font-mono text-[9px] text-slate-600">
               {result.ticks.toLocaleString('en-US')} decision ticks over {result.virtualHours.toLocaleString('en-US')}h simulated

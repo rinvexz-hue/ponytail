@@ -13,7 +13,7 @@ function KpiCard({
   sub?: React.ReactNode
 }) {
   return (
-    <div className="flex min-w-0 flex-1 basis-[calc(50%-0.5rem)] flex-col gap-1 rounded-lg border border-void-border bg-void-panel p-4 shadow-panel sm:basis-[calc(25%-0.75rem)]">
+    <div className="flex min-w-0 flex-1 basis-[calc(50%-0.5rem)] flex-col gap-1 panel p-4 sm:basis-[calc(25%-0.75rem)]">
       <span className="font-mono text-[10px] font-semibold tracking-widest text-slate-500">{label}</span>
       {children}
       {sub}
@@ -31,6 +31,7 @@ export function KpiRow() {
       <KpiCard label="NET EQUITY">
         <AnimatedNumber
           value={kpis.netEquity}
+          flash
           format={(v) => formatUsd(v)}
           className="font-mono text-2xl font-bold text-slate-100"
         />
@@ -42,6 +43,7 @@ export function KpiRow() {
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
           <AnimatedNumber
             value={kpis.totalPnl}
+            flash
             format={(v) => formatSigned(v)}
             className={'font-mono text-2xl font-bold ' + (kpis.totalPnl >= 0 ? 'text-profit' : 'text-loss')}
           />
@@ -58,7 +60,7 @@ export function KpiRow() {
       </KpiCard>
 
       <KpiCard
-        label="24H VOLUME"
+        label="TRADED VOLUME"
         sub={
           <span className="font-mono text-[10px] text-slate-600">{kpis.fills.toLocaleString()} fills · Kraken</span>
         }

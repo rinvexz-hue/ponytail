@@ -97,6 +97,7 @@ export interface KrakenTick {
   symbol: string
   price: number
   changePct: number // today's change vs. Kraken's own session-opening price
+  volumeUsd: number // last-24h volume x last-24h VWAP — ranks liquidity
   updatedAt: number
 }
 
@@ -120,7 +121,7 @@ export async function fetchKrakenTicker(assets: KrakenAsset[]): Promise<Record<s
 
   const results = await Promise.allSettled(
     chunks.map((chunk) =>
-      krakenGet<Record<string, { c: [string, string]; o: string }>>('Ticker', {
+      krakenGet<Record<string, { c: [string, string]; o: string; v: [string, string]; p: [string, string] }>>('Ticker', {
         pair: chunk.map((a) => a.pairKey).join(','),
       }).then((result) => ({ chunk, result })),
     ),
@@ -135,7 +136,8 @@ export async function fetchKrakenTicker(assets: KrakenAsset[]): Promise<Record<s
       const openPrice = Number(row?.o)
       if (!Number.isFinite(price) || price <= 0) continue
       const changePct = Number.isFinite(openPrice) && openPrice > 0 ? ((price - openPrice) / openPrice) * 100 : 0
-      out[a.label] = { symbol: a.label, price, changePct, updatedAt: now }
+      const volumeUsd = Number(row?.v?.[1]) * Number(row?.p?.[1])
+      out[a.label] = { symbol: a.label, price, changePct, volumeUsd: Number.isFinite(volumeUsd) ? volumeUsd : 0, updatedAt: now }
     }
   }
   return out
@@ -196,4 +198,21 @@ export async function fetchKrakenOHLC(
 
   if (out.length < 20) throw new Error(`Not enough Kraken history for ${pairKey} in that window`)
   return { candles: out, msPerCandle }
+}
+
+// Stablecoins and fiat track a peg, not a market — no trend to trade, and
+// they'd crowd liquid real assets out of the volume ranking.
+const NOT_TRADABLE = new Set([
+  'USDT', 'USDC', 'DAI', 'PYUSD', 'USDG', 'TUSD', 'FDUSD', 'USDE', 'USDS', 'RLUSD', 'USD1', 'USDQ', 'USDR',
+  'EUR', 'EURT', 'EURC', 'EURQ', 'EURR', 'GBP', 'AUD', 'CAD', 'CHF', 'JPY',
+])
+
+// The liquid subset the engine actually trades: the top `size` pairs by real
+// 24h USD volume. At 0.40% taker fee per side, thin books are where a
+// strategy loses on spread and slippage before it can be right.
+export function pickLiquidUniverse(assets: KrakenAsset[], ticks: Record<string, KrakenTick>, size: number): KrakenAsset[] {
+  return assets
+    .filter((a) => !NOT_TRADABLE.has(a.label) && (ticks[a.label]?.volumeUsd ?? 0) > 0)
+    .sort((a, b) => ticks[b.label].volumeUsd - ticks[a.label].volumeUsd)
+    .slice(0, size)
 }

@@ -30,7 +30,9 @@ export const REAL_DATA_ASSETS: RealDataAsset[] = [
   { label: 'DOGE', pair: 'DOGEUSDT' },
 ]
 
-const KLINES_ENDPOINT = 'https://api.binance.com/api/v3/klines'
+// Binance's public market-data mirror: same API, market data only, and not
+// geo-blocked the way api.binance.com is in some regions.
+const KLINES_ENDPOINT = 'https://data-api.binance.vision/api/v3/klines'
 const MAX_CANDLES_PER_CALL = 1000
 // Caps how many pages a single request will fetch, so an oversized "days"
 // value can't turn into an unbounded number of calls. 30 comfortably covers

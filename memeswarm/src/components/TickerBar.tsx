@@ -6,8 +6,11 @@ export function TickerBar() {
   const loop = [...tickers, ...tickers]
 
   return (
-    <div className="w-full overflow-hidden border-b border-void-border bg-void-panel/80">
-      <div className="flex w-max animate-[scroll_38s_linear_infinite] gap-0 py-1.5 hover:[animation-play-state:paused]">
+    <div className="edge-fade w-full overflow-hidden border-b border-white/[0.05] bg-void-panel/60 backdrop-blur">
+      <div
+        className="flex w-max gap-0 py-1.5 [animation:scroll_var(--ticker-dur)_linear_infinite] hover:[animation-play-state:paused] motion-reduce:[animation:none]"
+        style={{ '--ticker-dur': `${Math.max(38, tickers.length * 2.4)}s` } as React.CSSProperties}
+      >
         {loop.map((t, idx) =>
           t.hasRealData ? (
             <div

@@ -13,6 +13,8 @@ const initialState: SimState = {
   sessionStart: Date.now(),
   marketStatus: 'connecting',
   marketStatusDetail: undefined,
+  regime: { ready: false, marketFactor: 0, threshold: 0, signal: 0, nextDecisionAt: 0, lastDecision: '' },
+  universe: [],
   tickers: [],
   agents: {} as SimState['agents'],
   candles: [],

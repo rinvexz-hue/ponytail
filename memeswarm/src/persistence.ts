@@ -9,9 +9,11 @@ import { SEED_EQUITY } from './tuning'
 // v1 -> v2: the meme-coin engine (fixed % exits, Dexscreener prices) was
 // replaced with the Kraken-driven ATR engine — old saved equity/positions
 // are from a different rule set entirely and would be actively misleading
-// carried forward, not just stale. Bump this again for any future change
-// with the same property.
-const STORAGE_KEY = 'packhunt:v2'
+// carried forward, not just stale. v2 -> v3: the engine now trades the
+// backtested strategy on hourly candles, with real fees and an hourly RISK
+// rate — v2 history came from a build that force-closed trades every minute.
+// Bump this again for any future change with the same property.
+const STORAGE_KEY = 'packhunt:v3'
 
 // A session running for a long time (or one that lived through an earlier,
 // buggy build) could in principle save a corrupted or wildly runaway

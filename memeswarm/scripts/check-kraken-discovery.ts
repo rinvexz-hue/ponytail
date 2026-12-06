@@ -10,8 +10,8 @@
 // here), so this exercises it against a fabricated response shaped like
 // Kraken's real one instead.
 
-import { resolveTradableAssets } from '../src/lib/krakenData'
-import type { KrakenAssetPairInfo } from '../src/lib/krakenData'
+import { pickLiquidUniverse, resolveTradableAssets } from '../src/lib/krakenData'
+import type { KrakenAsset, KrakenAssetPairInfo, KrakenTick } from '../src/lib/krakenData'
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`FAIL: ${msg}`)
@@ -57,5 +57,14 @@ assert(!('XBT' in byLabel), 'the EUR-quoted duplicate must not leak a second, wr
 for (const a of resolved) assert(a.pairKey in pairs, `pairKey "${a.pairKey}" must come from the input`)
 const labels = resolved.map((a) => a.label)
 assert(new Set(labels).size === labels.length, 'resolved labels must be unique — one pair per base asset')
+
+// pickLiquidUniverse: top N by 24h USD volume, stablecoins and zero-volume
+// pairs excluded.
+const roster: KrakenAsset[] = ['BTC', 'ETH', 'USDT', 'SOL', 'DEAD'].map((label) => ({ label, pairKey: label, altname: label }))
+const tick = (symbol: string, volumeUsd: number): KrakenTick => ({ symbol, price: 1, changePct: 0, volumeUsd, updatedAt: 0 })
+const ticks = { BTC: tick('BTC', 900), ETH: tick('ETH', 500), USDT: tick('USDT', 5000), SOL: tick('SOL', 700), DEAD: tick('DEAD', 0) }
+const universe = pickLiquidUniverse(roster, ticks, 2).map((a) => a.label)
+assert(JSON.stringify(universe) === JSON.stringify(['BTC', 'SOL']), `expected [BTC, SOL] (by volume, no stablecoin), got ${JSON.stringify(universe)}`)
+assert(!pickLiquidUniverse(roster, ticks, 10).some((a) => a.label === 'DEAD'), 'zero-volume pairs must be excluded')
 
 console.log('OK — resolveTradableAssets:', JSON.stringify(resolved))

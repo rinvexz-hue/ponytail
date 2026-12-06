@@ -70,21 +70,48 @@ export function rsi(closes: number[], period: number): number {
   return 100 - 100 / (1 + avgGain / avgLoss)
 }
 
-// MACD histogram (MACD line minus its own signal line). IMPORTANT: pass a
-// bounded recent window, not an ever-growing full price history — the
-// signal line needs a short series of MACD-line values, built by an O(n^2)
-// scan over whatever `closes` it's given, so an unbounded caller would make
-// this expensive on a long-running backtest. A window of roughly
-// slowPeriod+signalPeriod+10 is enough for a stable reading.
+// MACD histogram (MACD line minus its own signal line) over the window given.
+// Both EMAs run once across the window, so each MACD-line point is the EMA
+// pair of the prefix ending there — O(n). Callers pass a bounded recent
+// window (~60 closes) so the EMA seed's influence has decayed away.
 export function macdHistogram(closes: number[], fastPeriod: number, slowPeriod: number, signalPeriod: number): number {
-  const minLen = slowPeriod + signalPeriod
-  if (closes.length < minLen) return 0
+  if (closes.length < slowPeriod + signalPeriod) return 0
+  const kf = 2 / (fastPeriod + 1)
+  const ks = 2 / (slowPeriod + 1)
+  let ef = closes[0]
+  let es = closes[0]
   const macdSeries: number[] = []
-  for (let i = slowPeriod; i <= closes.length; i++) {
-    const window = closes.slice(0, i)
-    macdSeries.push(ema(window, fastPeriod) - ema(window, slowPeriod))
+  for (let i = 1; i < closes.length; i++) {
+    ef = closes[i] * kf + ef * (1 - kf)
+    es = closes[i] * ks + es * (1 - ks)
+    if (i + 1 >= slowPeriod) macdSeries.push(ef - es)
   }
-  const macdLine = macdSeries[macdSeries.length - 1]
-  const signalLine = ema(macdSeries, signalPeriod)
-  return macdLine - signalLine
+  return macdSeries[macdSeries.length - 1] - ema(macdSeries, signalPeriod)
+}
+
+// Unit-variance market-regime input: the basket's equal-weight return,
+// z-scored by that same series' own trailing volatility. Averaging the
+// per-asset z-scores instead (the old approach) shrinks by ~1/sqrt(n), so the
+// regime gate got harder to open the more assets were tracked — on a few
+// hundred Kraken pairs it practically never opened. Appends `basketReturn`
+// to `history` (trimmed to `window`) after scoring it.
+export function basketZ(history: number[], basketReturn: number, window: number, volFallback: number): number {
+  const vol = history.length >= 5 ? stdDev(history) || volFallback : volFallback
+  history.push(basketReturn)
+  if (history.length > window) history.shift()
+  return clamp(basketReturn / vol, -5, 5)
+}
+
+// Small, fast, seedable PRNG (mulberry32) so backtests can be replayed with
+// identical luck — the tuner compares parameter sets on the same seeds, not
+// on whatever Math.random happened to do that run.
+export function seededRandom(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
 }

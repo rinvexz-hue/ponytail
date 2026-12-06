@@ -8,7 +8,7 @@ export function PositionsPanel() {
   const positions = useSwarmStore((s) => s.positions)
 
   return (
-    <section className="mx-4 mb-4 rounded-lg border border-void-border bg-void-panel p-4 shadow-panel sm:mx-6">
+    <section className="mx-4 mb-4 panel p-4  sm:mx-6">
       <div className="mb-2 flex items-center justify-between">
         <h2 className="font-mono text-xs font-semibold tracking-widest text-slate-400">OPEN POSITIONS</h2>
         <span className="font-mono text-[10px] tracking-wide text-slate-600">{positions.length} open</span>
@@ -31,7 +31,7 @@ export function PositionsPanel() {
           ))}
         </AnimatePresence>
         {positions.length === 0 && (
-          <div className="py-6 text-center font-mono text-xs text-slate-600">no open positions — SNIPER is scanning for entries</div>
+          <div className="py-6 text-center font-mono text-xs text-slate-600">no open positions — SNIPER re-checks the signal board at every hourly close</div>
         )}
       </div>
     </section>
@@ -90,6 +90,30 @@ function PositionRow({ p }: { p: Position }) {
           <span className="text-[10px] opacity-80">({formatPct(p.unrealizedPnlPct, 1)})</span>
         </span>
       </div>
+      <RiskBar p={p} />
     </motion.div>
+  )
+}
+
+// Where the price sits between its stop (left) and the level that arms the
+// trailing stop (right); past the right edge the trail is protecting profit.
+function RiskBar({ p }: { p: Position }) {
+  const span = p.armPrice - p.stopPrice || 1
+  const at = (v: number) => Math.max(0, Math.min(100, ((v - p.stopPrice) / span) * 100))
+  const mark = at(p.currentPrice)
+  const color = p.trailArmed ? '#f59e0b' : p.currentPrice >= p.entryPrice ? '#22c55e' : '#ef4444'
+  return (
+    <div className="mt-1.5 flex items-center gap-2 font-mono text-[9px] text-slate-600">
+      <span className="w-14 shrink-0 text-loss/80">{formatPrice(p.stopPrice)}</span>
+      <div className="relative h-1.5 flex-1 rounded-full bg-gradient-to-r from-loss/25 via-void-raised to-profit/25">
+        <div className="absolute -inset-y-0.5 w-px bg-slate-500" style={{ left: `${at(p.entryPrice)}%` }} title="entry" />
+        <motion.div
+          className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-void"
+          animate={{ left: `${mark}%`, backgroundColor: color, boxShadow: `0 0 10px 1px ${color}aa` }}
+          transition={{ type: 'spring', stiffness: 160, damping: 22 }}
+        />
+      </div>
+      <span className="w-14 shrink-0 text-right text-profit/80">{p.trailArmed ? 'TRAILING' : formatPrice(p.armPrice)}</span>
+    </div>
   )
 }

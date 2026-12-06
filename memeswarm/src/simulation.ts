@@ -1,20 +1,18 @@
-// PACKHUNT simulation engine — the ONLY file that knows this data is fake in
-// one specific sense: trades are simulated (paper only, no order ever
-// placed), but every price this engine trades against is real, live Kraken
-// market data. It owns a private mutable state, advances it on a jittered
-// tick loop, and hands the UI layer immutable snapshots via
-// `start(onTick, onEvent)`.
+// PACKHUNT live engine. Trades are simulated (paper only, no order is ever
+// placed), but every price is real, live Kraken market data — and the
+// trading logic is the exact strategy backtest.ts replays, on the same
+// timeframe, so a backtest result says something about what runs live.
 //
-// Two independent cadences drive this engine:
-//  - A fast, jittered UI tick (250-800ms) that animates agent "mood",
-//    writes flavor log entries, checks open positions against the latest
-//    known price for an exit, and attempts new entries (probability scaled
-//    to the real wall-clock time elapsed, so tick jitter never changes the
-//    expected number of entries per real hour).
-//  - A slower Kraken poll (~20s) that is the only place real market state
-//    changes: it refreshes every tracked asset's price, recomputes each
-//    asset's rolling volatility and trend, and updates the shared market
-//    regime signal those decisions are gated on.
+// Three cadences:
+//  - Kraken poll (~20s): refreshes prices for the whole roster (ticker bar)
+//    and the liquid trading universe.
+//  - Hourly close: reloads the universe's hourly candles, recomputes every
+//    indicator with backtest.ts's own prepareBasket(), and makes the entry
+//    decision exactly as simulateBasket() does at a candle close.
+//  - Fast UI tick (250-800ms): agent flavor, meters, and exit checks
+//    against the latest live price — stops and trails react between
+//    hourly closes, which is stricter than the backtest (it only checks at
+//    closes), never looser.
 
 import type {
   ActionType,
@@ -30,19 +28,19 @@ import type {
   SimState,
   TickListener,
   TickerState,
+  UniverseAssetState,
 } from './types'
 import { AGENT_IDS } from './lib/agents'
-import { discoverKrakenAssets, fetchKrakenTicker } from './lib/krakenData'
+import { discoverKrakenAssets, fetchKrakenOHLC, fetchKrakenTicker, pickLiquidUniverse } from './lib/krakenData'
 import type { KrakenAsset, KrakenTick } from './lib/krakenData'
 import { loadPersistedState, savePersistedState } from './persistence'
-import { clamp, choice, diffs, macdHistogram, mean, randNormal, randRange, rsi, stdDev, uid } from './lib/math'
+import { clamp, choice, diffs, mean, randNormal, randRange, stdDev, uid } from './lib/math'
+import { prepareBasket } from './backtest'
+import type { PreparedBasket, RealBasketAsset } from './backtest'
 import {
   AGENT_BETA,
-  ENTRY_REGIME_THRESHOLD,
   LIQUIDITY_DEPTH_USD,
-  MACD_FAST_PERIOD,
-  MACD_SIGNAL_PERIOD,
-  MACD_SLOW_PERIOD,
+  LIVE_RULES,
   MAX_ENTRIES_PER_SESSION,
   MAX_POSITIONS,
   MAX_SESSION_DRAWDOWN_PCT,
@@ -54,24 +52,15 @@ import {
   REAL_RISK_FLAG_CHANCE_PER_HOUR,
   REAL_STOP_LOSS_MAX_PCT,
   REAL_STOP_LOSS_MIN_PCT,
-  REAL_STOP_LOSS_VOL_MULT,
   REAL_TRAIL_ARM_MAX_PCT,
   REAL_TRAIL_ARM_MIN_PCT,
-  REAL_TRAIL_ARM_VOL_MULT,
   REAL_TRAIL_GIVEBACK_MAX_PCT,
   REAL_TRAIL_GIVEBACK_MIN_PCT,
-  REAL_TRAIL_GIVEBACK_VOL_MULT,
-  REAL_TREND_FAST_WINDOW,
-  REAL_TREND_MIN_STREAK,
-  REAL_TREND_SLOW_WINDOW,
   REAL_VOL_FLOOR,
-  REAL_VOL_WINDOW,
   RISK_VETO_CHANCE,
-  RSI_MAX,
-  RSI_MIN,
-  RSI_PERIOD,
   SEED_EQUITY,
   SESSION_LENGTH_HOURS,
+  TAKER_FEE,
 } from './tuning'
 
 // ---------- tunables ----------
@@ -83,7 +72,11 @@ const SPARKLINE_LEN = 30
 const EQUITY_SERIES_LEN = 60
 const LOG_MAX = 60
 const POLL_INTERVAL_MS = 20_000 // see krakenData.ts's ponytail note on Kraken's public rate-limit budget
-const TRACK_WINDOW = REAL_VOL_WINDOW + REAL_TREND_SLOW_WINDOW
+const HOUR = 3_600_000
+const UNIVERSE_SIZE = 16 // same breadth the tuner validates on (scripts/tune.ts)
+const HISTORY_DAYS = 30 // Kraken serves at most 720 hourly candles
+const OHLC_SPACING_MS = 1_100 // ~1 public call/sec keeps the history refresh inside Kraken's rate limit
+const CLOSE_GRACE_MS = 20_000 // let Kraken finalize the candle before reading it
 
 const ACTIONS_BY_AGENT: Record<AgentId, ActionType[]> = {
   scout: ['ROUTE', 'QUOTE'],
@@ -191,11 +184,6 @@ interface EngineTicker {
   basePrice: number
   pct: number
   hasRealData: boolean
-  closes: number[] // rolling price history — vol/trend/RSI/MACD are computed from this on each Kraken poll
-  vol: number
-  trendUpStreak: number
-  rsi: number
-  macdHist: number
 }
 
 interface EngineAgent {
@@ -213,21 +201,38 @@ interface EnginePosition {
   peakPrice: number
   units: number
   notional: number
-  entryVol: number // this asset's volatility AT ENTRY — exits are sized off this, not a fixed %, since the roster spans everything from BTC to illiquid microcaps
+  entryVol: number // hourly volatility at entry — exits are sized off this
   openedAtCycle: number
   openedAt: number
 }
+
+// Exit distances for a position, from its entry-time hourly volatility.
+function exitLevels(entryVol: number) {
+  return {
+    stopPct: clamp(entryVol * LIVE_RULES.stopLossVolMult, REAL_STOP_LOSS_MIN_PCT, REAL_STOP_LOSS_MAX_PCT),
+    armPct: clamp(entryVol * LIVE_RULES.trailArmVolMult, REAL_TRAIL_ARM_MIN_PCT, REAL_TRAIL_ARM_MAX_PCT),
+    givePct: clamp(entryVol * LIVE_RULES.trailGivebackVolMult, REAL_TRAIL_GIVEBACK_MIN_PCT, REAL_TRAIL_GIVEBACK_MAX_PCT),
+    moonMult: 1 + clamp(entryVol * REAL_MOONSHOT_VOL_MULT, REAL_MOONSHOT_MIN_GAIN, REAL_MOONSHOT_MAX_GAIN),
+  }
+}
+
+function nextHourClose(now: number): number {
+  return Math.floor(now / HOUR) * HOUR + HOUR + CLOSE_GRACE_MS
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 class SwarmEngine {
   private cycle = 0
   private sessionStart = Date.now()
   private marketFactor = 0
 
-  // Populated once discoverKrakenAssets() resolves — see bootstrap(). Empty
-  // until then; the UI shows an empty ticker bar for that brief window
-  // rather than inventing placeholder prices.
   private tickers: EngineTicker[] = []
-  private assets: KrakenAsset[] = [] // Kraken's own pairKeys — needed for every poll() call, kept separate from EngineTicker's display-only fields
+  private assets: KrakenAsset[] = []
+  private universe: KrakenAsset[] = []
+  private prep: PreparedBasket | null = null
+  private nextDecisionAt = nextHourClose(Date.now())
+  private lastDecision = 'loading hourly history…'
   private status: MarketStatus = 'connecting'
   private statusDetail: string | undefined
   private started = false
@@ -270,6 +275,7 @@ class SwarmEngine {
 
   private timeoutId: ReturnType<typeof setTimeout> | null = null
   private pollTimer: ReturnType<typeof setTimeout> | null = null
+  private hourTimer: ReturnType<typeof setTimeout> | null = null
   private tickListeners = new Set<TickListener>()
   private eventListeners = new Set<EventListener>()
 
@@ -279,23 +285,17 @@ class SwarmEngine {
   // Session-level risk containment (see tuning.ts): a hard cap on new
   // entries per rolling real-time session, plus a circuit breaker that
   // halts new entries once the session's own drawdown gets too deep.
-  // Neither touches positions already open — those still exit normally
-  // through EXIT/RISK.
   private sessionStartAt = Date.now()
   private sessionStartEquity = SEED_EQUITY
   private sessionEntries = 0
-  private ticketCeilingBlocks = 0
-  private killSwitchBlocks = 0
 
   constructor() {
     if (!this.hydrateFromStorage()) this.seedCandles()
   }
 
-  // Restores equity, positions, the trade log, and balance history from this
-  // browser's localStorage (see persistence.ts) so a page reload doesn't
-  // wipe out a session's trading. Ticker prices/agent flavor are NOT
-  // restored — those re-resolve within seconds from Kraken and the regular
-  // tick loop, and persisting them would just be stale noise.
+  // Restores equity, positions, the trade log and balance history from this
+  // browser's localStorage (see persistence.ts) so a reload doesn't wipe a
+  // session. Prices and indicators re-resolve from Kraken instead.
   private hydrateFromStorage(): boolean {
     const saved = loadPersistedState()
     if (!saved) return false
@@ -337,9 +337,8 @@ class SwarmEngine {
     })
   }
 
-  // Throttled to once every few seconds — the tick loop runs 1-4x/second and
-  // writing to localStorage on every tick would be wasteful I/O for data
-  // that only needs to survive an accidental reload, not every millisecond.
+  // Throttled — the tick loop runs 1-4x/second and the saved state only needs
+  // to survive an accidental reload.
   private maybePersist() {
     const now = Date.now()
     if (now - this.lastPersistAt < 4000) return
@@ -348,26 +347,10 @@ class SwarmEngine {
   }
 
   private seedCandles() {
-    let price = this.equity
     const now = Date.now()
-    const hourMs = 60 * 60 * 1000
     for (let i = CANDLE_COUNT; i >= 1; i--) {
-      const open = price
-      const drift = randNormal() * price * 0.004
-      const close = clamp(open + drift, open * 0.9, open * 1.1)
-      const high = Math.max(open, close) + Math.abs(randNormal()) * price * 0.002
-      const low = Math.min(open, close) - Math.abs(randNormal()) * price * 0.002
-      this.candles.push({
-        time: now - i * hourMs,
-        open,
-        high,
-        low,
-        close,
-        volume: randRange(800, 6000),
-      })
-      price = close
+      this.candles.push({ time: now - i * HOUR, open: this.equity, high: this.equity, low: this.equity, close: this.equity, volume: 0 })
     }
-    this.equity = price
     this.recomputeMovingAverage()
   }
 
@@ -375,8 +358,7 @@ class SwarmEngine {
     const period = 5
     this.movingAverage = this.candles.map((_, idx) => {
       const start = Math.max(0, idx - period + 1)
-      const slice = this.candles.slice(start, idx + 1)
-      return mean(slice.map((c) => c.close))
+      return mean(this.candles.slice(start, idx + 1).map((c) => c.close))
     })
   }
 
@@ -389,9 +371,6 @@ class SwarmEngine {
       this.bootstrap()
     }
 
-    // Belt-and-braces save on tab close/refresh — the throttled save in
-    // tick() covers normal play, but the last few seconds before closing
-    // the tab could otherwise be lost.
     if (!this.unloadListenersAttached && typeof window !== 'undefined') {
       this.unloadListenersAttached = true
       const flush = () => this.persistNow()
@@ -407,63 +386,60 @@ class SwarmEngine {
   }
 
   stop() {
-    if (this.timeoutId) clearTimeout(this.timeoutId)
-    this.timeoutId = null
-    if (this.pollTimer) clearTimeout(this.pollTimer)
-    this.pollTimer = null
+    for (const t of [this.timeoutId, this.pollTimer, this.hourTimer]) if (t) clearTimeout(t)
+    this.timeoutId = this.pollTimer = this.hourTimer = null
   }
 
-  // Discovers Kraken's full tradable USD/USDT roster once, seeds a tracked
-  // ticker per asset, then starts the recurring poll loop that is the only
-  // place real market data changes (see the module comment).
+  // ---------- market data ----------
+
+  // Discover the roster, take one price/volume snapshot, pick the liquid
+  // universe from it, load its hourly history, then hand over to the
+  // recurring poll and the hourly decision loop.
   private async bootstrap() {
-    let assets: KrakenAsset[]
     try {
-      assets = await discoverKrakenAssets()
+      this.assets = await discoverKrakenAssets()
+      if (this.assets.length === 0) throw new Error('no tradable pairs discovered on Kraken')
+      this.tickers = this.assets.map((a) => ({ symbol: a.label, basePrice: 1, pct: 0, hasRealData: false }))
+      const ticks = await this.pollOnce()
+      this.universe = pickLiquidUniverse(this.assets, ticks, UNIVERSE_SIZE)
+      this.pollTimer = setTimeout(() => this.poll(), POLL_INTERVAL_MS)
+      await this.refreshHistory()
+      this.lastDecision = `ready — first decision at the next hourly close`
     } catch (e) {
       this.status = 'error'
-      this.statusDetail = e instanceof Error ? e.message : 'failed to discover Kraken pairs'
+      this.statusDetail = e instanceof Error ? e.message : 'Kraken bootstrap failed'
       this.pollTimer = setTimeout(() => this.bootstrap(), POLL_INTERVAL_MS)
       return
     }
-    if (assets.length === 0) {
+    this.scheduleHourly()
+  }
+
+  private async pollOnce(): Promise<Record<string, KrakenTick>> {
+    const ticks = await fetchKrakenTicker(this.assets)
+    const resolved = Object.keys(ticks).length
+    if (resolved === this.assets.length) {
+      this.status = 'live'
+      this.statusDetail = undefined
+    } else if (resolved > 0) {
+      this.status = 'degraded'
+      this.statusDetail = `${resolved}/${this.assets.length} pairs resolved`
+    } else {
       this.status = 'error'
-      this.statusDetail = 'no tradable pairs discovered on Kraken'
-      this.pollTimer = setTimeout(() => this.bootstrap(), POLL_INTERVAL_MS)
-      return
+      this.statusDetail = 'no pairs resolved — check network/CORS'
     }
-
-    this.assets = assets
-    this.tickers = assets.map((a) => ({
-      symbol: a.label,
-      basePrice: 1,
-      pct: 0,
-      hasRealData: false,
-      closes: [],
-      vol: REAL_VOL_FLOOR,
-      trendUpStreak: 0,
-      rsi: 50,
-      macdHist: 0,
-    }))
-
-    this.poll()
+    for (const t of this.tickers) {
+      const real = ticks[t.symbol]
+      if (!real) continue
+      t.basePrice = real.price
+      t.pct = real.changePct
+      t.hasRealData = true
+    }
+    return ticks
   }
 
   private async poll() {
     try {
-      const ticks = await fetchKrakenTicker(this.assets)
-      const resolved = Object.keys(ticks).length
-      if (resolved === this.assets.length) {
-        this.status = 'live'
-        this.statusDetail = undefined
-      } else if (resolved > 0) {
-        this.status = 'degraded'
-        this.statusDetail = `${resolved}/${this.assets.length} pairs resolved`
-      } else {
-        this.status = 'error'
-        this.statusDetail = 'no pairs resolved — check network/CORS'
-      }
-      this.applyKrakenPoll(ticks)
+      await this.pollOnce()
     } catch (e) {
       this.status = 'error'
       this.statusDetail = e instanceof Error ? e.message : 'Kraken poll failed'
@@ -471,40 +447,97 @@ class SwarmEngine {
     this.pollTimer = setTimeout(() => this.poll(), POLL_INTERVAL_MS)
   }
 
-  // The only place real market state changes: refreshes every tracked
-  // asset's price, recomputes its rolling volatility and moving-average
-  // trend, and updates the shared regime signal (marketFactor) that entry
-  // decisions are gated on. Runs once per Kraken poll (~20s), independent
-  // of the much faster cosmetic UI tick below.
-  private applyKrakenPoll(ticks: Record<string, KrakenTick>) {
-    const zScores: number[] = []
-
-    for (const t of this.tickers) {
-      const real = ticks[t.symbol]
-      if (!real) continue
-      t.basePrice = real.price
-      t.pct = real.changePct
-      t.hasRealData = true
-
-      t.closes = pushCapped(t.closes, real.price, TRACK_WINDOW)
-      if (t.closes.length >= 2) {
-        const returns = diffs(t.closes).map((d, i) => d / t.closes[i])
-        const window = returns.slice(-REAL_VOL_WINDOW)
-        t.vol = window.length >= 5 ? stdDev(window) || REAL_VOL_FLOOR : REAL_VOL_FLOOR
-        zScores.push(clamp(returns[returns.length - 1] / t.vol, -5, 5))
-
-        const fastMa = mean(t.closes.slice(-REAL_TREND_FAST_WINDOW))
-        const slowMa = mean(t.closes.slice(-REAL_TREND_SLOW_WINDOW))
-        t.trendUpStreak = real.price > fastMa && fastMa > slowMa ? t.trendUpStreak + 1 : 0
+  // Reloads the universe's closed hourly candles and recomputes every
+  // indicator with the backtest's own prepareBasket().
+  private async refreshHistory() {
+    const now = Date.now()
+    const history: RealBasketAsset[] = []
+    for (const a of this.universe) {
+      try {
+        const { candles } = await fetchKrakenOHLC(a.pairKey, '1h', HISTORY_DAYS)
+        history.push({ label: a.label, candles: candles.filter((c) => c.time + HOUR <= now) }) // closed candles only
+      } catch {
+        // one pair failing just leaves it out of this hour's basket
       }
-      t.rsi = rsi(t.closes, RSI_PERIOD)
-      t.macdHist = macdHistogram(t.closes, MACD_FAST_PERIOD, MACD_SLOW_PERIOD, MACD_SIGNAL_PERIOD)
+      await sleep(OHLC_SPACING_MS)
+    }
+    this.prep = prepareBasket(history, HOUR)
+    this.marketFactor = this.prep.marketFactor[this.prep.ticks - 1]
+  }
+
+  private scheduleHourly() {
+    this.nextDecisionAt = nextHourClose(Date.now())
+    this.hourTimer = setTimeout(() => this.onHourClose(), this.nextDecisionAt - Date.now())
+  }
+
+  private async onHourClose() {
+    try {
+      await this.refreshHistory()
+      this.decideEntry()
+    } catch (e) {
+      this.lastDecision = `skipped — ${e instanceof Error ? e.message : 'history refresh failed'}`
+    }
+    this.scheduleHourly()
+  }
+
+  // ---------- trading ----------
+
+  // The entry decision at an hourly close — the same steps, in the same
+  // order, with the same probabilities as simulateBasket() in backtest.ts.
+  private decideEntry() {
+    const prep = this.prep
+    if (!prep) return
+    const i = prep.ticks - 1
+    const say = (reason: string, token = '—') => {
+      this.lastDecision = reason
+      this.pushLog({ agentId: 'sniper', action: 'BUY', token, pnl: null, reason })
     }
 
-    if (zScores.length > 0) {
-      const zAvg = mean(zScores)
-      this.marketFactor = clamp(this.marketFactor + zAvg * 0.03 - this.marketFactor * 0.06, -1, 1)
+    if (this.openPositions.length >= MAX_POSITIONS) return say('hold — max positions open')
+    if (Math.random() >= REAL_ENTRY_ATTEMPT_CHANCE_PER_HOUR) return say('hold — no entry attempt this hour')
+    if (prep.marketFactor[i] <= LIVE_RULES.entryRegimeThreshold) {
+      return say(`hold — regime ${prep.marketFactor[i].toFixed(2)} below ${LIVE_RULES.entryRegimeThreshold}`)
     }
+    if (this.equity <= this.sessionStartEquity * (1 - MAX_SESSION_DRAWDOWN_PCT / 100)) return say(KILL_SWITCH_REASON)
+    if (this.sessionEntries >= MAX_ENTRIES_PER_SESSION) return say(TICKET_CEILING_REASON)
+    if (Math.random() < 0.5 * RISK_VETO_CHANCE) return say(RISK_VETO_REASON)
+    if (prep.signal[i] <= MIN_SIGNAL_THRESHOLD) return say('hold — desk signal not positive')
+
+    const candidates = prep.labels.map((_, a) => a).filter((a) => this.eligible(prep, a, i))
+    if (candidates.length === 0) return say('hold — no asset passes trend + RSI + MACD')
+
+    const a = choice(candidates)
+    const token = prep.labels[a]
+    const price = this.priceFor(token)
+    const sizeFrac = clamp(0.03 + prep.signal[i] * 0.006, 0.015, 0.12)
+    const notional = this.equity * sizeFrac
+    const entryPrice = price * (1 + this.slippageFor(notional))
+    this.openPositions.push({
+      id: uid(),
+      token,
+      entryPrice,
+      peakPrice: entryPrice,
+      units: notional / entryPrice,
+      notional,
+      entryVol: prep.vol[a][i],
+      openedAtCycle: this.cycle,
+      openedAt: Date.now(),
+    })
+    this.fills += 1
+    this.sessionEntries += 1
+    this.volume24h += notional
+    say(`BUY — trend ${prep.trendStreak[a][i]}h, RSI ${prep.rsi[a][i].toFixed(0)}, MACD +`, token)
+  }
+
+  private eligible(prep: PreparedBasket, a: number, i: number): boolean {
+    const token = prep.labels[a]
+    return (
+      !this.openPositions.some((p) => p.token === token) &&
+      prep.trendStreak[a][i] >= LIVE_RULES.trendMinStreak &&
+      prep.rsi[a][i] >= LIVE_RULES.rsiMin &&
+      prep.rsi[a][i] <= LIVE_RULES.rsiMax &&
+      (!LIVE_RULES.requireMacd || prep.macdHist[a][i] > 0)
+    )
   }
 
   private scheduleNext() {
@@ -522,37 +555,31 @@ class SwarmEngine {
   private tick() {
     this.cycle += 1
     const now = Date.now()
-    const hourFraction = (now - this.lastTickAt) / 3_600_000
+    const hourFraction = (now - this.lastTickAt) / HOUR
     this.lastTickAt = now
 
-    if (now - this.sessionStartAt >= SESSION_LENGTH_HOURS * 60 * 60 * 1000) {
+    if (now - this.sessionStartAt >= SESSION_LENGTH_HOURS * HOUR) {
       this.sessionStartAt = now
       this.sessionStartEquity = this.equity
       this.sessionEntries = 0
     }
 
-    const flavorAppended = this.tickAgentsAndLog()
-    const positionsAppended = this.tickPositions()
-    const entryAppended = this.tryOpenPosition(hourFraction)
+    this.tickAgentsAndLog()
+    this.tickPositions(hourFraction)
     this.tickEquity()
     this.tickCandle()
     this.tickMeters()
     this.maybePersist()
-
-    this.pushOut(flavorAppended || positionsAppended || entryAppended)
+    this.pushOut()
   }
 
-  private tickAgentsAndLog(): boolean {
-    let appended = false
-
+  private tickAgentsAndLog() {
     for (const id of AGENT_IDS) {
       const agent = this.agents[id]
       agent.ticksInState += 1
 
-      const minDwell = 4
-      if (agent.ticksInState >= minDwell && Math.random() < 0.18) {
-        const weights = STATUS_WEIGHTS[id]
-        const next = weightedStatus(weights)
+      if (agent.ticksInState >= 4 && Math.random() < 0.18) {
+        const next = weightedStatus(STATUS_WEIGHTS[id])
         if (next !== agent.status) {
           agent.status = next
           agent.ticksInState = 0
@@ -560,24 +587,16 @@ class SwarmEngine {
         }
       }
 
-      const beta = AGENT_BETA[id]
-      const drift = beta * this.marketFactor * 0.8 + randNormal() * 0.7
+      const drift = AGENT_BETA[id] * this.marketFactor * 0.8 + randNormal() * 0.7
       agent.value = clamp(agent.value + drift - agent.value * 0.05, -40, 40)
       agent.sparkline = pushCapped(agent.sparkline, agent.value, SPARKLINE_LEN)
 
-      // SNIPER and EXIT don't fire generic flavor log entries — their real
-      // activity comes from tryOpenPosition()/tickPositions() below, which
-      // are actually wired to the positions they open and close.
+      // SNIPER and EXIT log only their real decisions (decideEntry/closePosition).
       if (id === 'sniper' || id === 'exit') continue
 
       const activeChance = agent.status === 'EXECUTING' ? 0.55 : agent.status === 'SCANNING' ? 0.2 : agent.status === 'GUARDING' ? 0.15 : 0.05
-      if (Math.random() < activeChance) {
-        this.appendLogEntry(id)
-        appended = true
-      }
+      if (Math.random() < activeChance * 0.25) this.appendLogEntry(id)
     }
-
-    return appended
   }
 
   private priceFor(symbol: string): number {
@@ -594,33 +613,20 @@ class SwarmEngine {
     this.log = [full, ...this.log].slice(0, LOG_MAX)
   }
 
-  // Flavor-only: every agent logged here (everyone except SNIPER/EXIT, whose
-  // real activity is wired to actual positions below) is narrating, not
-  // trading. Equity/fills/wins/losses/volume24h all come exclusively from
-  // tryOpenPosition()/closePosition() — never from a flavor log entry.
+  // Flavor only: narration, never trading. Equity, fills and volume come
+  // exclusively from decideEntry()/closePosition().
   private appendLogEntry(agentId: AgentId) {
-    const action = choice(ACTIONS_BY_AGENT[agentId])
-    const reason = choice(REASONS_BY_AGENT[agentId])
-    const token = this.tickers.length > 0 ? choice(this.tickers).symbol : '—'
-    this.pushLog({ agentId, action, token, pnl: null, reason })
+    const pool = this.universe.length > 0 ? this.universe : this.tickers.map((t) => ({ label: t.symbol }))
+    const token = pool.length > 0 ? choice(pool).label : '—'
+    this.pushLog({ agentId, action: choice(ACTIONS_BY_AGENT[agentId]), token, pnl: null, reason: choice(REASONS_BY_AGENT[agentId]) })
   }
 
-  // EXIT's discipline: cut a loser fast, let a winner run (only a trailing
-  // stop, armed once meaningfully in profit, locks gains in) — all sized off
-  // the volatility actually observed WHEN THIS POSITION WAS OPENED (an
-  // ATR-style stop), not a fixed percentage. The roster spans BTC-scale
-  // majors to thin microcaps, so a fixed 5% stop would be far too tight for
-  // one and meaningless for the other; sizing off each position's own
-  // entry-time volatility applies the same "how many standard deviations of
-  // adverse move before this trade is wrong" logic to every asset alike.
-  // RISK's discipline: on a flag, force-close the single worst open
-  // position immediately, regardless of EXIT's own rules.
-  private tickPositions(): boolean {
-    let appended = false
-    const riskAgent = this.agents.risk
-    const riskActiveChance = riskAgent.status === 'GUARDING' ? 0.15 : 0.05
-
-    if (this.openPositions.length > 0 && Math.random() < riskActiveChance && Math.random() < 0.2) {
+  // EXIT: stop / trailing stop / moonshot cap, sized off each position's
+  // entry-time hourly volatility. RISK: at the same per-hour rate as the
+  // backtest, force-close the worst open position.
+  private tickPositions(hourFraction: number) {
+    const riskFlagChance = 1 - Math.pow(1 - REAL_RISK_FLAG_CHANCE_PER_HOUR, Math.max(hourFraction, 0))
+    if (this.openPositions.length > 0 && Math.random() < riskFlagChance) {
       let worstIdx = 0
       let worstPnl = Infinity
       this.openPositions.forEach((p, i) => {
@@ -633,7 +639,6 @@ class SwarmEngine {
       const [closed] = this.openPositions.splice(worstIdx, 1)
       this.closePosition(closed, 'risk', 'HEDGE', RISK_FLAG_REASON)
       this.emit({ type: 'riskFlag', agentId: 'risk' })
-      appended = true
     }
 
     for (let i = this.openPositions.length - 1; i >= 0; i--) {
@@ -641,37 +646,24 @@ class SwarmEngine {
       const current = this.priceFor(p.token)
       p.peakPrice = Math.max(p.peakPrice, current)
 
-      const stopPct = clamp(p.entryVol * REAL_STOP_LOSS_VOL_MULT, REAL_STOP_LOSS_MIN_PCT, REAL_STOP_LOSS_MAX_PCT)
-      const trailArmPct = clamp(p.entryVol * REAL_TRAIL_ARM_VOL_MULT, REAL_TRAIL_ARM_MIN_PCT, REAL_TRAIL_ARM_MAX_PCT)
-      const trailGivebackPct = clamp(
-        p.entryVol * REAL_TRAIL_GIVEBACK_VOL_MULT,
-        REAL_TRAIL_GIVEBACK_MIN_PCT,
-        REAL_TRAIL_GIVEBACK_MAX_PCT,
-      )
-      const moonshotMult = 1 + clamp(p.entryVol * REAL_MOONSHOT_VOL_MULT, REAL_MOONSHOT_MIN_GAIN, REAL_MOONSHOT_MAX_GAIN)
+      const { stopPct, armPct, givePct, moonMult } = exitLevels(p.entryVol)
 
       let reason: string | null = null
       if (current <= p.entryPrice * (1 - stopPct)) reason = 'stop-loss triggered'
-      else if (current >= p.entryPrice * moonshotMult) reason = 'take-profit target hit'
-      else if (current > p.entryPrice * (1 + trailArmPct) && current <= p.peakPrice * (1 - trailGivebackPct)) {
-        reason = 'trailing stop executed'
-      }
+      else if (current >= p.entryPrice * moonMult) reason = 'take-profit target hit'
+      else if (current > p.entryPrice * (1 + armPct) && current <= p.peakPrice * (1 - givePct)) reason = 'trailing stop executed'
 
       if (reason) {
         this.openPositions.splice(i, 1)
         this.closePosition(p, 'exit', 'SELL', reason)
-        appended = true
       }
     }
-
-    return appended
   }
 
   private closePosition(p: EnginePosition, agentId: AgentId, action: ActionType, reason: string) {
     const current = this.priceFor(p.token)
-    const slip = this.slippageFor(p.units * current)
-    const exitPrice = current * (1 - slip)
-    const pnl = (exitPrice - p.entryPrice) * p.units
+    const exitPrice = current * (1 - this.slippageFor(p.units * current))
+    const pnl = (exitPrice - p.entryPrice) * p.units - TAKER_FEE * (p.notional + p.units * exitPrice)
 
     this.equity += pnl
     if (pnl > 0) {
@@ -683,109 +675,21 @@ class SwarmEngine {
     }
     this.resolvedCount += 1
     this.fills += 1
-    this.volume24h += this.equity * randRange(0.0008, 0.006)
-
+    this.volume24h += p.units * exitPrice
     this.pushLog({ agentId, action, token: p.token, pnl, reason })
-  }
-
-  // SNIPER's discipline: only buy with a clearly-confirmed regime
-  // (marketFactor comfortably trending up, not just above zero), only when
-  // SCOUT/SENTIMENT/WHALE-WATCH's composite reading genuinely agrees, only
-  // on an asset whose own price is confirming an uptrend (fast MA above
-  // slow MA for several ticks running), sized to conviction, and respecting
-  // a RISK veto and the session's entry/drawdown containment.
-  private tryOpenPosition(hourFraction: number): boolean {
-    const agent = this.agents.sniper
-    const activeChance = agent.status === 'EXECUTING' ? 0.55 : agent.status === 'SCANNING' ? 0.2 : agent.status === 'GUARDING' ? 0.15 : 0.05
-    if (Math.random() >= activeChance) return false
-    if (this.openPositions.length >= MAX_POSITIONS) return false
-
-    const entryChance = 1 - Math.pow(1 - REAL_ENTRY_ATTEMPT_CHANCE_PER_HOUR, Math.max(hourFraction, 0))
-    if (Math.random() >= entryChance) return false
-
-    const tradeable = this.tickers.filter((t) => t.hasRealData)
-    if (tradeable.length === 0) return false // no real prices yet — never invent an entry
-
-    const riskGuarding = this.agents.risk.status === 'GUARDING'
-    if (riskGuarding && Math.random() < RISK_VETO_CHANCE) {
-      this.pushLog({ agentId: 'sniper', action: 'BUY', token: choice(tradeable).symbol, pnl: null, reason: RISK_VETO_REASON })
-      return true
-    }
-
-    if (this.marketFactor <= ENTRY_REGIME_THRESHOLD) return false
-
-    const signal = (this.agents.scout.value + this.agents.sentiment.value + this.agents.whalewatch.value) / 3
-    if (signal <= MIN_SIGNAL_THRESHOLD) return false
-
-    const killSwitchActive = this.equity <= this.sessionStartEquity * (1 - MAX_SESSION_DRAWDOWN_PCT / 100)
-    if (killSwitchActive) {
-      this.killSwitchBlocks += 1
-      this.pushLog({ agentId: 'sniper', action: 'BUY', token: choice(tradeable).symbol, pnl: null, reason: KILL_SWITCH_REASON })
-      return true
-    }
-    if (this.sessionEntries >= MAX_ENTRIES_PER_SESSION) {
-      this.ticketCeilingBlocks += 1
-      this.pushLog({ agentId: 'sniper', action: 'BUY', token: choice(tradeable).symbol, pnl: null, reason: TICKET_CEILING_REASON })
-      return true
-    }
-
-    const heldTokens = new Set(this.openPositions.map((p) => p.token))
-    const candidates = tradeable.filter(
-      (t) =>
-        !heldTokens.has(t.symbol) &&
-        t.trendUpStreak >= REAL_TREND_MIN_STREAK &&
-        t.rsi >= RSI_MIN &&
-        t.rsi <= RSI_MAX &&
-        t.macdHist > 0,
-    )
-    if (candidates.length === 0) return false
-
-    // An unbiased pick among trend-confirmed candidates, never the biggest
-    // mover — chasing the loudest ticker means buying the local extreme
-    // right before it reverts, measurably hurting the edge (see backtest.ts).
-    const best = choice(candidates)
-    const token = best.symbol
-    const sizeFrac = clamp(0.03 + signal * 0.006, 0.015, 0.12)
-    const notional = this.equity * sizeFrac
-    const slip = this.slippageFor(notional)
-    const entryPrice = this.priceFor(token) * (1 + slip)
-
-    this.openPositions.push({
-      id: uid(),
-      token,
-      entryPrice,
-      peakPrice: entryPrice,
-      units: notional / entryPrice,
-      notional,
-      entryVol: best.vol,
-      openedAtCycle: this.cycle,
-      openedAt: Date.now(),
-    })
-
-    this.fills += 1
-    this.sessionEntries += 1
-    this.volume24h += this.equity * randRange(0.0008, 0.006)
-    this.pushLog({ agentId: 'sniper', action: 'BUY', token, pnl: null, reason: choice(REASONS_BY_AGENT.sniper) })
-    return true
   }
 
   private tickEquity() {
     // NET EQUITY is realized cash only (closePosition() is the only place
-    // that moves it) — no synthetic per-tick wobble. Unrealized P&L on open
-    // positions is tracked and displayed separately, from real prices, in
-    // buildPositions(). Equity genuinely stays flat between real closes,
-    // same as a real wallet balance would.
+    // that moves it); unrealized P&L is shown separately per position.
     if (this.equity > this.allTimeHighEquity) {
       this.allTimeHighEquity = this.equity
       this.emit({ type: 'ath', equity: this.equity })
     }
-
     this.equitySeries = pushCapped(this.equitySeries, this.equity, EQUITY_SERIES_LEN)
     this.pnlSeries = pushCapped(this.pnlSeries, this.equity - SEED_EQUITY, EQUITY_SERIES_LEN)
-
     const totalTrades = this.wins + this.losses
-    const hitRatePct = totalTrades > 0 ? (this.wins / totalTrades) * 100 : 50
-    this.hitRateSeries = pushCapped(this.hitRateSeries, hitRatePct, EQUITY_SERIES_LEN)
+    this.hitRateSeries = pushCapped(this.hitRateSeries, totalTrades > 0 ? (this.wins / totalTrades) * 100 : 50, EQUITY_SERIES_LEN)
   }
 
   private tickCandle() {
@@ -825,6 +729,7 @@ class SwarmEngine {
   private buildKpis(): KpiState {
     const totalPnl = this.equity - SEED_EQUITY
     const totalTrades = this.wins + this.losses
+    const returns = diffs(this.equitySeries.slice(-21))
     return {
       netEquity: this.equity,
       netEquitySeries: this.equitySeries,
@@ -839,11 +744,8 @@ class SwarmEngine {
       losses: this.losses,
       hitRatePct: totalTrades > 0 ? (this.wins / totalTrades) * 100 : 50,
       hitRateSeries: this.hitRateSeries,
-      // Sharpe-like ratio must be computed on RETURNS (tick-to-tick equity
-      // deltas), not on the raw cumulative pnlSeries level — mean/stddev of
-      // a monotonically trending level series is meaningless and pegs at
-      // the clamp ceiling almost immediately. Diff the equity curve first.
-      sharpe: clamp(mean(diffs(this.equitySeries.slice(-21))) / (stdDev(diffs(this.equitySeries.slice(-21))) || 1), -3, 3),
+      // Sharpe-like ratio on equity RETURNS, not on the cumulative level.
+      sharpe: clamp(mean(returns) / (stdDev(returns) || 1), -3, 3),
     }
   }
 
@@ -851,6 +753,8 @@ class SwarmEngine {
     return this.openPositions.map((p) => {
       const currentPrice = this.priceFor(p.token)
       const unrealizedPnl = (currentPrice - p.entryPrice) * p.units
+      const { stopPct, armPct } = exitLevels(p.entryVol)
+      const armPrice = p.entryPrice * (1 + armPct)
       return {
         id: p.id,
         token: p.token,
@@ -860,8 +764,30 @@ class SwarmEngine {
         notional: p.notional,
         unrealizedPnl,
         unrealizedPnlPct: (unrealizedPnl / p.notional) * 100,
+        stopPrice: p.entryPrice * (1 - stopPct),
+        armPrice,
+        trailArmed: p.peakPrice > armPrice,
         openedAtCycle: p.openedAtCycle,
         openedAt: p.openedAt,
+      }
+    })
+  }
+
+  private buildUniverse(): UniverseAssetState[] {
+    const prep = this.prep
+    if (!prep) return []
+    const i = prep.ticks - 1
+    return prep.labels.map((symbol, a) => {
+      const t = this.tickers.find((x) => x.symbol === symbol)
+      return {
+        symbol,
+        price: t?.basePrice ?? prep.price[a][i],
+        changePct: t?.pct ?? 0,
+        rsi: prep.rsi[a][i],
+        macdHist: prep.macdHist[a][i],
+        trendStreak: prep.trendStreak[a][i],
+        eligible: this.eligible(prep, a, i),
+        held: this.openPositions.some((p) => p.token === symbol),
       }
     })
   }
@@ -878,7 +804,6 @@ class SwarmEngine {
     const agents = Object.fromEntries(
       AGENT_IDS.map((id) => {
         const a = this.agents[id]
-        const wasJustExecuted = a.status === 'EXECUTING' && a.ticksInState === 0
         return [
           id,
           {
@@ -886,17 +811,27 @@ class SwarmEngine {
             status: a.status,
             value: a.value,
             sparkline: a.sparkline,
-            justExecuted: wasJustExecuted,
+            justExecuted: a.status === 'EXECUTING' && a.ticksInState === 0,
           } satisfies AgentState,
         ]
       }),
     ) as Record<AgentId, AgentState>
 
+    const prep = this.prep
     return {
       cycle: this.cycle,
       sessionStart: this.sessionStart,
       marketStatus: this.status,
       marketStatusDetail: this.statusDetail,
+      regime: {
+        ready: prep !== null,
+        marketFactor: this.marketFactor,
+        threshold: LIVE_RULES.entryRegimeThreshold,
+        signal: prep ? prep.signal[prep.ticks - 1] : 0,
+        nextDecisionAt: this.nextDecisionAt,
+        lastDecision: this.lastDecision,
+      },
+      universe: this.buildUniverse(),
       tickers,
       agents,
       candles: this.candles,
@@ -912,12 +847,12 @@ class SwarmEngine {
         entriesUsed: this.sessionEntries,
         entryLimit: MAX_ENTRIES_PER_SESSION,
         killSwitchActive: this.equity <= this.sessionStartEquity * (1 - MAX_SESSION_DRAWDOWN_PCT / 100),
-        resetsAt: this.sessionStartAt + SESSION_LENGTH_HOURS * 60 * 60 * 1000,
+        resetsAt: this.sessionStartAt + SESSION_LENGTH_HOURS * HOUR,
       },
     }
   }
 
-  private pushOut(_logAppended: boolean) {
+  private pushOut() {
     const state = this.snapshot()
     this.tickListeners.forEach((l) => l(state))
   }

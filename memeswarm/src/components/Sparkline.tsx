@@ -4,9 +4,10 @@ interface SparklineProps {
   data: number[]
   color: string
   height?: number
+  animate?: boolean // draw-in animation — for one-off results, not live-updating series
 }
 
-export function Sparkline({ data, color, height = 32 }: SparklineProps) {
+export function Sparkline({ data, color, height = 32, animate = false }: SparklineProps) {
   const points = data.map((v, i) => ({ i, v }))
   const gradientId = `spark-${color.replace('#', '')}`
 
@@ -27,7 +28,9 @@ export function Sparkline({ data, color, height = 32 }: SparklineProps) {
             stroke={color}
             strokeWidth={1.5}
             fill={`url(#${gradientId})`}
-            isAnimationActive={false}
+            isAnimationActive={animate}
+            animationDuration={900}
+            animationEasing="ease-out"
           />
         </AreaChart>
       </ResponsiveContainer>

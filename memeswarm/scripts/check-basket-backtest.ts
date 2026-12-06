@@ -7,7 +7,8 @@
 // The ATR-scaled exit math and trend-confirmation entry gate reuse
 // already-exercised logic from runBacktestOnRealCandles/simulation.ts.
 
-import { runBacktestOnRealBasket } from '../src/backtest'
+import { prepareBasket, runBacktestOnRealBasket, simulateBasket } from '../src/backtest'
+import { seededRandom } from '../src/lib/math'
 import type { RealBasketAsset } from '../src/backtest'
 import type { RealCandle } from '../src/lib/historicalData'
 
@@ -87,6 +88,15 @@ try {
   threw = true
 }
 assert(threw, 'a basket with no asset meeting the minimum history requirement must throw')
+
+// The tuner compares configs on fixed seeds, so the same seed must replay
+// the exact same run.
+const prep = prepareBasket(assets, MS_PER_CANDLE)
+const r1 = simulateBasket(prep, { rand: seededRandom(7) })
+const r2 = simulateBasket(prep, { rand: seededRandom(7) })
+assert(r1.endEquity === r2.endEquity && r1.fills === r2.fills, 'same seed must reproduce the same run exactly')
+const half = simulateBasket(prep, { rand: seededRandom(7), from: 0, to: Math.floor(prep.ticks / 2) })
+assert(half.ticks === Math.floor(prep.ticks / 2), 'from/to must bound the simulated range')
 
 console.log('OK — runBacktestOnRealBasket:', JSON.stringify({
   ticks: result.ticks,

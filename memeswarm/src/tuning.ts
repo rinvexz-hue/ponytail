@@ -87,44 +87,60 @@ export const REAL_VOL_FLOOR = 0.005 // avoids dividing by ~0 during a dead-flat 
 export const REAL_ENTRY_ATTEMPT_CHANCE_PER_HOUR = 0.25
 export const REAL_RISK_FLAG_CHANCE_PER_HOUR = 0.005
 
-// Volatility-relative exit sizing — multiples of the per-tick return stdev
-// observed at entry, clamped to sane absolute bounds.
-export const REAL_STOP_LOSS_VOL_MULT = 2.0
+// Volatility-relative exit sizing bounds — the multipliers themselves live in
+// LIVE_RULES below (they're tuned); these clamp them to sane absolute ranges.
 export const REAL_STOP_LOSS_MIN_PCT = 0.02
 export const REAL_STOP_LOSS_MAX_PCT = 0.12
-export const REAL_TRAIL_ARM_VOL_MULT = 5
 export const REAL_TRAIL_ARM_MIN_PCT = 0.06
 export const REAL_TRAIL_ARM_MAX_PCT = 0.2
-export const REAL_TRAIL_GIVEBACK_VOL_MULT = 1.5
 export const REAL_TRAIL_GIVEBACK_MIN_PCT = 0.02
 export const REAL_TRAIL_GIVEBACK_MAX_PCT = 0.06
 export const REAL_MOONSHOT_VOL_MULT = 20
 export const REAL_MOONSHOT_MIN_GAIN = 0.3
 export const REAL_MOONSHOT_MAX_GAIN = 3.0
 
-// Trend-confirmation entry gate (on top of ENTRY_REGIME_THRESHOLD above):
-// price above a fast moving average, itself above a slower one, for
-// several consecutive ticks.
+// Moving-average windows for the trend gate (price > fast MA > slow MA).
 export const REAL_TREND_FAST_WINDOW = 8
 export const REAL_TREND_SLOW_WINDOW = 35
-export const REAL_TREND_MIN_STREAK = 2
 
-// Real-indicator entry filter (on top of both gates above): standard RSI(14)
-// and MACD(12,26,9), computed from the same real closes each tracked asset
-// already accumulates. RSI must sit in a "confirmed momentum, not yet
-// overbought" zone — below RSI_MIN there's no real momentum behind the
-// trend-gate's MA cross yet, above RSI_MAX the move is already extended and
-// more likely to be bought into a local top. MACD histogram must be
-// positive — bullish momentum confirmed, not just a stale crossover.
-// Standard textbook defaults, not grid-searched against real history the
-// way ENTRY_REGIME_THRESHOLD was (see the note above) — tighten via the
-// BASKET backtest if live results say otherwise.
+// Standard RSI(14) / MACD(12,26,9) periods. The thresholds applied to them
+// are in LIVE_RULES.
 export const RSI_PERIOD = 14
-export const RSI_MIN = 40
-export const RSI_MAX = 70
 export const MACD_FAST_PERIOD = 12
 export const MACD_SLOW_PERIOD = 26
 export const MACD_SIGNAL_PERIOD = 9
+
+// Kraken Pro's entry-tier taker fee (0.40%, under $50k 30-day volume),
+// charged on both the entry and the exit of every trade, on top of
+// slippage. The old cost model only charged ~0.12% per side, which made
+// frequent trading look far cheaper than it is — anything tuned without
+// this would just learn to overtrade.
+export const TAKER_FEE = 0.004
+
+// Every rule the tuner (scripts/tune.ts) searches over, in one object, so the
+// live engine and every real-data backtest read the same values and a
+// backtest can be run with a candidate set without touching globals.
+export interface RuleParams {
+  entryRegimeThreshold: number // marketFactor must exceed this to enter
+  trendMinStreak: number // consecutive ticks of price > fast MA > slow MA
+  rsiMin: number // no momentum below this
+  rsiMax: number // already overextended above this
+  requireMacd: boolean // MACD histogram must be positive
+  stopLossVolMult: number // stop distance, in entry-time volatility units
+  trailArmVolMult: number // profit needed before the trailing stop arms
+  trailGivebackVolMult: number // how far below the peak the trail sits
+}
+
+export const LIVE_RULES: RuleParams = {
+  entryRegimeThreshold: 0.18,
+  trendMinStreak: 2,
+  rsiMin: 40,
+  rsiMax: 70,
+  requireMacd: true,
+  stopLossVolMult: 2.0,
+  trailArmVolMult: 5,
+  trailGivebackVolMult: 1.5,
+}
 
 // How strongly each agent's "value" reading reacts to the shared market
 // factor — used both for the live agent sparklines and (for scout/

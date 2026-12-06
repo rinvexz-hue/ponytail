@@ -71,6 +71,9 @@ export interface Position {
   notional: number
   unrealizedPnl: number
   unrealizedPnlPct: number
+  stopPrice: number // exit if price falls here
+  armPrice: number // trailing stop arms once price clears this
+  trailArmed: boolean
   openedAtCycle: number
   openedAt: number
 }
@@ -102,11 +105,37 @@ export interface RiskSessionState {
   resetsAt: number
 }
 
+// One asset in the liquid trading universe, with the hourly indicators the
+// entry gate reads (as of the last closed hourly candle).
+export interface UniverseAssetState {
+  symbol: string
+  price: number
+  changePct: number
+  rsi: number
+  macdHist: number
+  trendStreak: number
+  eligible: boolean // passes trend + RSI + MACD right now
+  held: boolean
+}
+
+// The shared entry gate: hourly decisions only fire when marketFactor
+// clears the threshold and the composite signal is positive.
+export interface RegimeState {
+  ready: boolean // hourly history loaded and indicators computed
+  marketFactor: number
+  threshold: number
+  signal: number
+  nextDecisionAt: number // ms epoch of the next hourly close
+  lastDecision: string // plain-language outcome of the last hourly decision
+}
+
 export interface SimState {
   cycle: number
   sessionStart: number
   marketStatus: MarketStatus
   marketStatusDetail?: string
+  regime: RegimeState
+  universe: UniverseAssetState[]
   tickers: TickerState[]
   agents: Record<AgentId, AgentState>
   candles: Candle[]

@@ -73,7 +73,7 @@ export function SwarmCore() {
 
   return (
     <section className="px-4 pb-4 sm:px-6">
-      <div className="rounded-lg border border-void-border bg-void-panel p-4 shadow-panel shadow-inner-glow sm:p-6">
+      <div className="panel p-4  shadow-inner-glow sm:p-6">
         <h2 className="mb-3 font-mono text-xs font-semibold tracking-widest text-slate-400">SWARM CORE</h2>
 
         <div className="relative h-[340px] w-full sm:h-[460px]">
