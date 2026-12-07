@@ -12,7 +12,30 @@ interface KrakenApiResponse<T> {
   result: T
 }
 
-async function krakenGet<T>(path: string, params?: Record<string, string>): Promise<T> {
+// Kraken's public API allows about one call per second per IP; bursts come
+// back as "EGeneral:Too many requests". Every call in the app (ticker polls,
+// hourly history, the backtest panel) goes through this one queue, so they
+// can never burst past that, whoever makes them.
+const MIN_CALL_GAP_MS = 1050
+let queue: Promise<unknown> = Promise.resolve()
+let lastCallAt = 0
+
+function throttled<T>(fn: () => Promise<T>): Promise<T> {
+  const run = queue.then(async () => {
+    const wait = lastCallAt + MIN_CALL_GAP_MS - Date.now()
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+    lastCallAt = Date.now()
+    return fn()
+  })
+  queue = run.catch(() => undefined)
+  return run
+}
+
+function krakenGet<T>(path: string, params?: Record<string, string>): Promise<T> {
+  return throttled(() => krakenGetNow<T>(path, params))
+}
+
+async function krakenGetNow<T>(path: string, params?: Record<string, string>): Promise<T> {
   const url = new URL(`${API_BASE}/${path}`)
   if (params) for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
   const res = await fetch(url.toString())
@@ -101,14 +124,10 @@ export interface KrakenTick {
   updatedAt: number
 }
 
-// ponytail: Kraken's public rate limit for an unauthenticated client is a
-// modest counter budget (documented around 15-20 call "credits", refilling
-// over time), and a single Ticker call's URL grows with the pair list, so
-// the full discovered roster (can be 250-400+ pairs) is polled in chunks
-// instead of one enormous request. Ceiling: at ~100 pairs/call this is a
-// handful of calls per poll — fine within budget at a 20s interval, but a
-// roster growing much larger (or a shorter poll interval) would need a
-// smaller chunk size or a longer interval to stay under Kraken's limit.
+// ponytail: a Ticker call's URL grows with its pair list, so the full roster
+// (250-400+ pairs) is polled in chunks of 100. The chunks queue behind the
+// ~1 call/sec throttle above, so a poll takes a few seconds. Ceiling: a much
+// larger roster would need a longer poll interval than the engine's 20s.
 const TICKER_CHUNK_SIZE = 100
 
 export async function fetchKrakenTicker(assets: KrakenAsset[]): Promise<Record<string, KrakenTick>> {

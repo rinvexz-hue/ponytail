@@ -7,7 +7,7 @@
 //  - Searches only on the first 70% of a year of Binance 1h candles (16 liquid
 //    pairs that Kraken also lists). The last 30%, and a separate Kraken 4h
 //    dataset, are never looked at during the search.
-//  - Each config is scored on 6 fixed seeds (same luck for every config) and
+//  - The simulation is deterministic, so each config is scored once and
 //    must make a minimum number of trades.
 //  - Score = return% - max drawdown%: a config that earns more by risking
 //    more doesn't win.
@@ -28,7 +28,6 @@ import type { RuleParams } from '../src/tuning'
 const DEMO = process.argv.includes('--demo')
 const CACHE_DIR = path.join(os.tmpdir(), 'packhunt-tune-cache')
 const PAIRS = ['BTC', 'ETH', 'SOL', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT', 'LTC', 'BCH', 'ATOM', 'UNI', 'NEAR', 'XLM', 'TRX']
-const SEEDS = [1, 2, 3, 4, 5, 6]
 const TRAIN_FRACTION = 0.7
 const MIN_TRADES = 15
 const HOUR = 3_600_000
@@ -133,22 +132,10 @@ interface Metrics {
 }
 
 function evaluate(prep: PreparedBasket, rules: RuleParams, from: number, to: number): Metrics {
-  let pnlPct = 0
-  let maxDD = 0
-  let pf = 0
-  let hit = 0
-  let trades = 0
-  for (const seed of SEEDS) {
-    const r = simulateBasket(prep, { rules, rand: seededRandom(seed), from, to })
-    pnlPct += r.totalPnlPct
-    maxDD += r.maxDrawdownPct
-    pf += Math.min(r.profitFactor, 10)
-    hit += r.hitRatePct
-    trades += r.wins + r.losses
-  }
-  const n = SEEDS.length
-  const m = { pnlPct: pnlPct / n, maxDD: maxDD / n, pf: pf / n, hit: hit / n, trades: trades / n, score: 0 }
-  m.score = m.trades < MIN_TRADES * ((to - from) / prep.ticks) ? -Infinity : m.pnlPct - m.maxDD
+  const r = simulateBasket(prep, { rules, from, to })
+  const trades = r.wins + r.losses
+  const m = { pnlPct: r.totalPnlPct, maxDD: r.maxDrawdownPct, pf: Math.min(r.profitFactor, 10), hit: r.hitRatePct, trades, score: 0 }
+  m.score = trades < MIN_TRADES * ((to - from) / prep.ticks) ? -Infinity : m.pnlPct - m.maxDD
   return m
 }
 

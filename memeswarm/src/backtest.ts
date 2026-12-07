@@ -17,7 +17,7 @@
 // flat probabilities calibrated to match that state machine's long-run
 // average — see the comments at ENTRY_ATTEMPT_CHANCE and RISK_FLAG_CHANCE.
 
-import { basketZ, choice, clamp, diffs, macdHistogram, mean, randNormal, randRange, rsi, seededRandom, stdDev } from './lib/math'
+import { basketZ, choice, clamp, diffs, macdHistogram, mean, randNormal, randRange, rsi, stdDev } from './lib/math'
 import {
   AGENT_BETA,
   ENTRY_REGIME_THRESHOLD,
@@ -108,9 +108,6 @@ export interface BacktestResult {
   killSwitchBlocks: number
   source: 'synthetic' | 'real'
   symbol?: string
-  // Real-data runs replay a fixed set of seeds: the result shown is the
-  // median run, and this is the worst/best total return across all of them.
-  seedSpread?: { minPct: number; maxPct: number; runs: number }
 }
 
 // Arbitrary synthetic tickers — not tied to any real roster. This mode is a
@@ -467,7 +464,6 @@ export function prepareBasket(assets: RealBasketAsset[], msPerCandle: number): P
 
 export interface SimulateOptions {
   rules?: RuleParams
-  rand?: () => number // seedable; defaults to Math.random
   from?: number // first tick to trade (inclusive) — for train/test splits
   to?: number // last tick (exclusive)
 }
@@ -481,13 +477,62 @@ interface BasketPosition {
   entryVol: number
 }
 
+// Exit distances for a position, from its entry-time volatility. Shared with
+// the live engine (simulation.ts) so both exit at exactly the same levels.
+export function exitLevels(entryVol: number, rules: RuleParams) {
+  return {
+    stopPct: clamp(entryVol * rules.stopLossVolMult, REAL_STOP_LOSS_MIN_PCT, REAL_STOP_LOSS_MAX_PCT),
+    armPct: clamp(entryVol * rules.trailArmVolMult, REAL_TRAIL_ARM_MIN_PCT, REAL_TRAIL_ARM_MAX_PCT),
+    givePct: clamp(entryVol * rules.trailGivebackVolMult, REAL_TRAIL_GIVEBACK_MIN_PCT, REAL_TRAIL_GIVEBACK_MAX_PCT),
+    moonMult: 1 + clamp(entryVol * REAL_MOONSHOT_VOL_MULT, REAL_MOONSHOT_MIN_GAIN, REAL_MOONSHOT_MAX_GAIN),
+  }
+}
+
+// Whether asset `a` passes its own trend + RSI + MACD filters at tick i.
+export function passesFilters(prep: PreparedBasket, a: number, i: number, rules: RuleParams): boolean {
+  return (
+    prep.trendStreak[a][i] >= rules.trendMinStreak &&
+    prep.rsi[a][i] >= rules.rsiMin &&
+    prep.rsi[a][i] <= rules.rsiMax &&
+    (!rules.requireMacd || prep.macdHist[a][i] > 0)
+  )
+}
+
+// The entry decision at one candle close, shared by the backtest and the
+// live engine so they can't drift apart. Deterministic: when the market
+// regime and the desk signal agree, buy every asset that passes its own
+// filters and isn't already held, least overbought (lowest RSI) first, until
+// the free position slots run out. Returns asset indexes, or why none.
+export function pickEntries(
+  prep: PreparedBasket,
+  i: number,
+  rules: RuleParams,
+  held: Set<number>,
+  slots: number,
+): { assets: number[]; reason: string } {
+  if (slots <= 0) return { assets: [], reason: 'hold — no free position slots' }
+  if (prep.marketFactor[i] <= rules.entryRegimeThreshold) {
+    return { assets: [], reason: `hold — regime ${prep.marketFactor[i].toFixed(2)} below ${rules.entryRegimeThreshold}` }
+  }
+  if (prep.signal[i] <= MIN_SIGNAL_THRESHOLD) return { assets: [], reason: 'hold — desk signal not positive' }
+  const assets = prep.labels
+    .map((_, a) => a)
+    .filter((a) => !held.has(a) && passesFilters(prep, a, i, rules))
+    .sort((x, y) => prep.rsi[x][i] - prep.rsi[y][i])
+    .slice(0, slots)
+  return { assets, reason: assets.length === 0 ? 'hold — no asset passes trend + RSI + MACD' : 'buy' }
+}
+
+// Position size as a fraction of equity, scaled by the desk signal.
+export const sizeFraction = (signal: number) => clamp(0.03 + signal * 0.006, 0.015, 0.12)
+
+export const slippageFor = (notional: number) => clamp(0.0012 + notional / LIQUIDITY_DEPTH_USD, 0.0002, 0.08)
+
 export function simulateBasket(prep: PreparedBasket, opts: SimulateOptions = {}): BacktestResult {
   const rules = opts.rules ?? LIVE_RULES
-  const rand = opts.rand ?? Math.random
   const from = Math.max(0, opts.from ?? 0)
   const to = Math.min(prep.ticks, opts.to ?? prep.ticks)
-  const { msPerCandle, price, vol, trendStreak, rsi: rsiArr, macdHist, marketFactor, signal } = prep
-  const n = prep.labels.length
+  const { msPerCandle, price, vol, signal } = prep
 
   let equity = SEED_EQUITY
   let peakEquity = SEED_EQUITY
@@ -508,16 +553,6 @@ export function simulateBasket(prep: PreparedBasket, opts: SimulateOptions = {})
   let sessionEntries = 0
   let ticketCeilingBlocks = 0
   let killSwitchBlocks = 0
-
-  // Per-real-HOUR rates compounded to whatever one candle spans, so the
-  // expected number of entry attempts per real day is the same at any
-  // candle size.
-  const hourFraction = msPerCandle / 3_600_000
-  const entryChance = 1 - Math.pow(1 - REAL_ENTRY_ATTEMPT_CHANCE_PER_HOUR, hourFraction)
-  const riskFlagChance = 1 - Math.pow(1 - REAL_RISK_FLAG_CHANCE_PER_HOUR, hourFraction)
-  const vetoChance = 0.5 * RISK_VETO_CHANCE // P(RISK guarding) ~= 0.5 in the live status machine
-
-  const slippageFor = (notional: number) => clamp(0.0012 + notional / LIQUIDITY_DEPTH_USD, 0.0002, 0.08)
 
   const close = (idx: number, i: number) => {
     const p = positions[idx]
@@ -548,30 +583,12 @@ export function simulateBasket(prep: PreparedBasket, opts: SimulateOptions = {})
       sessionEntries = 0
     }
 
-    // RISK: occasionally force-closes the worst open position.
-    if (positions.length > 0 && rand() < riskFlagChance) {
-      let worstIdx = 0
-      let worstPnl = Infinity
-      positions.forEach((p, idx) => {
-        const pnl = (price[p.asset][i] - p.entryPrice) * p.units
-        if (pnl < worstPnl) {
-          worstPnl = pnl
-          worstIdx = idx
-        }
-      })
-      close(worstIdx, i)
-    }
-
-    // EXIT: stop / trailing stop / moonshot cap, sized off each position's
-    // entry-time volatility.
+    // EXIT: stop / trailing stop / moonshot cap.
     for (let idx = positions.length - 1; idx >= 0; idx--) {
       const p = positions[idx]
       const px = price[p.asset][i]
       p.peakPrice = Math.max(p.peakPrice, px)
-      const stopPct = clamp(p.entryVol * rules.stopLossVolMult, REAL_STOP_LOSS_MIN_PCT, REAL_STOP_LOSS_MAX_PCT)
-      const armPct = clamp(p.entryVol * rules.trailArmVolMult, REAL_TRAIL_ARM_MIN_PCT, REAL_TRAIL_ARM_MAX_PCT)
-      const givePct = clamp(p.entryVol * rules.trailGivebackVolMult, REAL_TRAIL_GIVEBACK_MIN_PCT, REAL_TRAIL_GIVEBACK_MAX_PCT)
-      const moonMult = 1 + clamp(p.entryVol * REAL_MOONSHOT_VOL_MULT, REAL_MOONSHOT_MIN_GAIN, REAL_MOONSHOT_MAX_GAIN)
+      const { stopPct, armPct, givePct, moonMult } = exitLevels(p.entryVol, rules)
       if (
         px <= p.entryPrice * (1 - stopPct) ||
         px >= p.entryPrice * moonMult ||
@@ -581,26 +598,17 @@ export function simulateBasket(prep: PreparedBasket, opts: SimulateOptions = {})
       }
     }
 
-    // SNIPER: regime gate, composite signal, risk veto, session containment,
-    // then an unbiased pick among assets whose own trend + RSI + MACD agree.
-    if (positions.length < MAX_POSITIONS && rand() < entryChance && marketFactor[i] > rules.entryRegimeThreshold) {
+    // ENTRY: session containment, then the shared decision.
+    if (positions.length < MAX_POSITIONS) {
       if (equity <= sessionStartEquity * (1 - MAX_SESSION_DRAWDOWN_PCT / 100)) {
         killSwitchBlocks += 1
       } else if (sessionEntries >= MAX_ENTRIES_PER_SESSION) {
         ticketCeilingBlocks += 1
-      } else if (rand() >= vetoChance && signal[i] > MIN_SIGNAL_THRESHOLD) {
-        const candidates: number[] = []
-        for (let a = 0; a < n; a++) {
-          if (positions.some((p) => p.asset === a)) continue
-          if (trendStreak[a][i] < rules.trendMinStreak) continue
-          if (rsiArr[a][i] < rules.rsiMin || rsiArr[a][i] > rules.rsiMax) continue
-          if (rules.requireMacd && macdHist[a][i] <= 0) continue
-          candidates.push(a)
-        }
-        if (candidates.length > 0) {
-          const a = candidates[Math.floor(rand() * candidates.length)]
-          const sizeFrac = clamp(0.03 + signal[i] * 0.006, 0.015, 0.12)
-          const notional = equity * sizeFrac
+      } else {
+        const slots = Math.min(MAX_POSITIONS - positions.length, MAX_ENTRIES_PER_SESSION - sessionEntries)
+        const { assets } = pickEntries(prep, i, rules, new Set(positions.map((p) => p.asset)), slots)
+        for (const a of assets) {
+          const notional = equity * sizeFraction(signal[i])
           const entryPrice = price[a][i] * (1 + slippageFor(notional))
           positions.push({ asset: a, entryPrice, peakPrice: entryPrice, units: notional / entryPrice, notional, entryVol: vol[a][i] })
           fills += 1
@@ -643,21 +651,8 @@ export function simulateBasket(prep: PreparedBasket, opts: SimulateOptions = {})
   }
 }
 
-// The entry attempt, RISK veto and asset pick are random (mirroring the live
-// desk), so one run is one draw. Replaying a fixed set of seeds makes the
-// same data always give the same answer, and the spread shows how much of
-// the result is luck.
-export const BACKTEST_SEEDS = [1, 2, 3, 4, 5, 6, 7, 8]
-
-export function simulateAcrossSeeds(prep: PreparedBasket, opts: Omit<SimulateOptions, 'rand'> = {}): BacktestResult {
-  const runs = BACKTEST_SEEDS.map((seed) => simulateBasket(prep, { ...opts, rand: seededRandom(seed) }))
-  const sorted = [...runs].sort((a, b) => a.totalPnlPct - b.totalPnlPct)
-  const median = sorted[Math.floor((sorted.length - 1) / 2)]
-  return { ...median, seedSpread: { minPct: sorted[0].totalPnlPct, maxPct: sorted[sorted.length - 1].totalPnlPct, runs: runs.length } }
-}
-
 export function runBacktestOnRealBasket(assets: RealBasketAsset[], msPerCandle: number, rules: RuleParams = LIVE_RULES): BacktestResult {
-  return simulateAcrossSeeds(prepareBasket(assets, msPerCandle), { rules })
+  return simulateBasket(prepareBasket(assets, msPerCandle), { rules })
 }
 
 // A single asset is just a basket of one.

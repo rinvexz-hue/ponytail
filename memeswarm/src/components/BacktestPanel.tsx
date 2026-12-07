@@ -22,7 +22,7 @@ const KRAKEN_GRANULARITY_OPTIONS: KrakenGranularity[] = ['5m', '15m', '1h', '4h'
 // pair per call), so the basket is capped well inside the public rate limit.
 const HOUR_MS = 3_600_000
 const MAX_BASKET_ASSETS = 16
-const DEFAULT_BASKET_ASSETS = 12
+const DEFAULT_BASKET_ASSETS = 16 // same breadth as the live universe (simulation.ts UNIVERSE_SIZE)
 
 // Kraken serves at most the last 720 candles per pair, whatever `since` asks
 // for — 1h covers 30 days, 4h 120, 1d about two years. A longer window at a
@@ -102,14 +102,12 @@ export function BacktestPanel() {
           } catch {
             missing.push(a.label)
           }
-          // one request at a time, inside Kraken's public rate limit
-          if (useKraken) await new Promise((r) => setTimeout(r, 1100))
         }
         if (assets.length === 0) throw new Error(`No basket assets resolved — ${useKraken ? 'Kraken' : 'Binance'} may be unreachable`)
         if (missing.length > 0) {
           setNote((n) => `${n ? n + ' ' : ''}Left out (no data): ${missing.join(', ')}.`)
         }
-        setProgress('simulating 8 seeds…')
+        setProgress('simulating…')
         await new Promise((r) => setTimeout(r, 30)) // let the progress text paint
         const res = runBacktestOnRealBasket(assets, HOUR_MS)
         setResult(res)
@@ -174,9 +172,9 @@ export function BacktestPanel() {
           {mode === 'basket' ? (
             <>
               Replays the exact live strategy — same rules, same hourly candles, same 0.40% fee per side — on
-              real history for the {basketCount} most liquid pairs the live desk trades. Same data always gives
-              the same answer: it runs 8 fixed seeds and shows the median, with the best-to-worst spread. Only
-              the PRICE series is real; SCOUT/SENTIMENT/WHALE-WATCH are approximated from real price momentum.
+              real history for the {basketCount} most liquid pairs the live desk trades. No randomness: the same
+              data always gives the same answer. Only the PRICE series is real; the desk signal is derived from
+              real price momentum.
             </>
           ) : (
             <>
@@ -399,12 +397,6 @@ export function BacktestPanel() {
                 value={`${formatSigned(result.totalPnl)} (${formatPct(result.totalPnlPct, 1)})`}
                 positive={result.totalPnl >= 0}
               />
-              {result.seedSpread && (
-                <Stat
-                  label={`RANGE · ${result.seedSpread.runs} SEEDS`}
-                  value={`${formatPct(result.seedSpread.minPct, 1)} … ${formatPct(result.seedSpread.maxPct, 1)}`}
-                />
-              )}
               <Stat label="HIT RATE" value={`${result.hitRatePct.toFixed(1)}% · ${result.wins}W/${result.losses}L`} />
               <Stat
                 label="PROFIT FACTOR"
