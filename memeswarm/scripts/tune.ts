@@ -39,9 +39,9 @@ const GRID = {
   rsiMin: [35, 40, 45, 50],
   rsiMax: [65, 70, 75, 80],
   requireMacd: [true, false],
-  stopLossVolMult: [1.5, 2, 2.5, 3],
-  trailArmVolMult: [3, 4, 5, 7],
-  trailGivebackVolMult: [1, 1.5, 2],
+  stopLossVolMult: [1.5, 2, 3, 4],
+  trailArmVolMult: [3, 5, 8, 12],
+  trailGivebackVolMult: [1, 2, 3],
 }
 
 // --- data -----------------------------------------------------------------
@@ -70,7 +70,7 @@ async function binanceKlines(symbol: string, days: number): Promise<RealBasketAs
     if (last <= cursor) break
     cursor = last + HOUR
   }
-  return out
+  return out.filter((c) => c.time + HOUR <= end) // drop the still-open kline
 }
 
 async function loadBinance(): Promise<RealBasketAsset[]> {

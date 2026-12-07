@@ -17,7 +17,7 @@
 // flat probabilities calibrated to match that state machine's long-run
 // average — see the comments at ENTRY_ATTEMPT_CHANCE and RISK_FLAG_CHANCE.
 
-import { basketZ, choice, clamp, diffs, macdHistogram, mean, randNormal, randRange, rsi, stdDev } from './lib/math'
+import { basketZ, choice, clamp, diffs, macdHistogram, mean, randNormal, randRange, rsi, seededRandom, stdDev } from './lib/math'
 import {
   AGENT_BETA,
   ENTRY_REGIME_THRESHOLD,
@@ -108,6 +108,9 @@ export interface BacktestResult {
   killSwitchBlocks: number
   source: 'synthetic' | 'real'
   symbol?: string
+  // Real-data runs replay a fixed set of seeds: the result shown is the
+  // median run, and this is the worst/best total return across all of them.
+  seedSpread?: { minPct: number; maxPct: number; runs: number }
 }
 
 // Arbitrary synthetic tickers — not tied to any real roster. This mode is a
@@ -640,8 +643,21 @@ export function simulateBasket(prep: PreparedBasket, opts: SimulateOptions = {})
   }
 }
 
+// The entry attempt, RISK veto and asset pick are random (mirroring the live
+// desk), so one run is one draw. Replaying a fixed set of seeds makes the
+// same data always give the same answer, and the spread shows how much of
+// the result is luck.
+export const BACKTEST_SEEDS = [1, 2, 3, 4, 5, 6, 7, 8]
+
+export function simulateAcrossSeeds(prep: PreparedBasket, opts: Omit<SimulateOptions, 'rand'> = {}): BacktestResult {
+  const runs = BACKTEST_SEEDS.map((seed) => simulateBasket(prep, { ...opts, rand: seededRandom(seed) }))
+  const sorted = [...runs].sort((a, b) => a.totalPnlPct - b.totalPnlPct)
+  const median = sorted[Math.floor((sorted.length - 1) / 2)]
+  return { ...median, seedSpread: { minPct: sorted[0].totalPnlPct, maxPct: sorted[sorted.length - 1].totalPnlPct, runs: runs.length } }
+}
+
 export function runBacktestOnRealBasket(assets: RealBasketAsset[], msPerCandle: number, rules: RuleParams = LIVE_RULES): BacktestResult {
-  return simulateBasket(prepareBasket(assets, msPerCandle), { rules })
+  return simulateAcrossSeeds(prepareBasket(assets, msPerCandle), { rules })
 }
 
 // A single asset is just a basket of one.

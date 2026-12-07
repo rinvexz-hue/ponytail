@@ -15,6 +15,7 @@ export function TickerBar() {
           t.hasRealData ? (
             <div
               key={`${t.symbol}-${idx}`}
+              title="Change since today's 00:00 UTC open (Kraken's ticker), not a rolling 24h"
               className="flex items-center gap-2 whitespace-nowrap border-r border-void-border/60 px-4 font-mono text-xs"
             >
               <span className="font-semibold text-slate-300">{t.symbol}</span>

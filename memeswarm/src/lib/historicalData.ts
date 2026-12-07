@@ -111,6 +111,8 @@ export async function fetchHistoricalCloses(
     if (cursor >= endTime) break
   }
 
-  if (out.length < 20) throw new Error(`Not enough real history for ${pair} in that window`)
-  return { candles: out, msPerCandle }
+  // The last kline is still open; only finished candles count.
+  const closed = out.filter((c) => c.time + msPerCandle <= Date.now())
+  if (closed.length < 20) throw new Error(`Not enough real history for ${pair} in that window`)
+  return { candles: closed, msPerCandle }
 }

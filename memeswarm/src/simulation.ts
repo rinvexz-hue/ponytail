@@ -67,7 +67,6 @@ import {
 const MIN_TICK_MS = 250
 const MAX_TICK_MS = 800
 const CANDLE_COUNT = 24
-const TICKS_PER_CANDLE = 20
 const SPARKLINE_LEN = 30
 const EQUITY_SERIES_LEN = 60
 const LOG_MAX = 60
@@ -263,7 +262,7 @@ class SwarmEngine {
   private resolvedCount = 0
 
   private candles: Candle[] = []
-  private ticksIntoCandle = 0
+  private candleVolumeBase = 0 // volume24h at the start of the current hourly candle
   private movingAverage: number[] = []
 
   private openPositions: EnginePosition[] = []
@@ -306,6 +305,7 @@ class SwarmEngine {
     this.hitRateSeries = saved.hitRateSeries
     this.allTimeHighEquity = saved.allTimeHighEquity
     this.volume24h = saved.volume24h
+    this.candleVolumeBase = saved.volume24h
     this.fills = saved.fills
     this.wins = saved.wins
     this.losses = saved.losses
@@ -348,8 +348,9 @@ class SwarmEngine {
 
   private seedCandles() {
     const now = Date.now()
-    for (let i = CANDLE_COUNT; i >= 1; i--) {
-      this.candles.push({ time: now - i * HOUR, open: this.equity, high: this.equity, low: this.equity, close: this.equity, volume: 0 })
+    const hourStart = Math.floor(now / HOUR) * HOUR
+    for (let i = CANDLE_COUNT - 1; i >= 0; i--) {
+      this.candles.push({ time: hourStart - i * HOUR, open: this.equity, high: this.equity, low: this.equity, close: this.equity, volume: 0 })
     }
     this.recomputeMovingAverage()
   }
@@ -450,12 +451,11 @@ class SwarmEngine {
   // Reloads the universe's closed hourly candles and recomputes every
   // indicator with the backtest's own prepareBasket().
   private async refreshHistory() {
-    const now = Date.now()
     const history: RealBasketAsset[] = []
     for (const a of this.universe) {
       try {
         const { candles } = await fetchKrakenOHLC(a.pairKey, '1h', HISTORY_DAYS)
-        history.push({ label: a.label, candles: candles.filter((c) => c.time + HOUR <= now) }) // closed candles only
+        history.push({ label: a.label, candles }) // fetchKrakenOHLC returns closed candles only
       } catch {
         // one pair failing just leaves it out of this hour's basket
       }
@@ -692,26 +692,23 @@ class SwarmEngine {
     this.hitRateSeries = pushCapped(this.hitRateSeries, totalTrades > 0 ? (this.wins / totalTrades) * 100 : 50, EQUITY_SERIES_LEN)
   }
 
+  // One candle per real clock hour of NET EQUITY, volume = notional traded
+  // that hour. Hours with the tab closed are filled flat.
   private tickCandle() {
-    this.ticksIntoCandle += 1
-    const last = this.candles[this.candles.length - 1]
     const close = this.equity
-    const high = Math.max(last.high, close)
-    const low = Math.min(last.low, close)
-    this.candles = [...this.candles.slice(0, -1), { ...last, close, high, low }]
-
-    if (this.ticksIntoCandle >= TICKS_PER_CANDLE) {
-      this.ticksIntoCandle = 0
-      const newCandle: Candle = {
-        time: Date.now(),
-        open: close,
-        high: close,
-        low: close,
-        close,
-        volume: randRange(800, 6000),
-      }
-      this.candles = [...this.candles.slice(1), newCandle]
+    const hourStart = Math.floor(Date.now() / HOUR) * HOUR
+    let candles = this.candles
+    let last = candles[candles.length - 1]
+    while (last.time < hourStart) {
+      last = { time: Math.min(hourStart, Math.floor(last.time / HOUR) * HOUR + HOUR), open: last.close, high: last.close, low: last.close, close: last.close, volume: 0 }
+      candles = [...candles, last].slice(-CANDLE_COUNT)
+      this.candleVolumeBase = this.volume24h
     }
+    candles = [
+      ...candles.slice(0, -1),
+      { ...last, close, high: Math.max(last.high, close), low: Math.min(last.low, close), volume: this.volume24h - this.candleVolumeBase },
+    ]
+    this.candles = candles
     this.recomputeMovingAverage()
   }
 
@@ -782,7 +779,9 @@ class SwarmEngine {
       return {
         symbol,
         price: t?.basePrice ?? prep.price[a][i],
-        changePct: t?.pct ?? 0,
+        // Real 24h change: live price vs the hourly close 24h ago (Kraken's
+        // ticker only offers "since 00:00 UTC").
+        changePct: i >= 24 ? (((t?.basePrice ?? prep.price[a][i]) / prep.price[a][i - 23] - 1) * 100) : (t?.pct ?? 0),
         rsi: prep.rsi[a][i],
         macdHist: prep.macdHist[a][i],
         trendStreak: prep.trendStreak[a][i],

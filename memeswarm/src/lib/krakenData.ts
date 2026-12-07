@@ -196,8 +196,11 @@ export async function fetchKrakenOHLC(
     if (lastOpenSec * 1000 >= Date.now() - msPerCandle) break // caught up to the present
   }
 
-  if (out.length < 20) throw new Error(`Not enough Kraken history for ${pairKey} in that window`)
-  return { candles: out, msPerCandle }
+  // Kraken's last row is the still-forming candle; its "close" is just the
+  // latest trade. Only finished candles go into indicators or backtests.
+  const closed = out.filter((c) => c.time + msPerCandle <= Date.now())
+  if (closed.length < 20) throw new Error(`Not enough Kraken history for ${pairKey} in that window`)
+  return { candles: closed, msPerCandle }
 }
 
 // Stablecoins and fiat track a peg, not a market — no trend to trade, and

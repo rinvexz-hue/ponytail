@@ -88,13 +88,16 @@ export const REAL_ENTRY_ATTEMPT_CHANCE_PER_HOUR = 0.25
 export const REAL_RISK_FLAG_CHANCE_PER_HOUR = 0.005
 
 // Volatility-relative exit sizing bounds — the multipliers themselves live in
-// LIVE_RULES below (they're tuned); these clamp them to sane absolute ranges.
-export const REAL_STOP_LOSS_MIN_PCT = 0.02
-export const REAL_STOP_LOSS_MAX_PCT = 0.12
-export const REAL_TRAIL_ARM_MIN_PCT = 0.06
-export const REAL_TRAIL_ARM_MAX_PCT = 0.2
-export const REAL_TRAIL_GIVEBACK_MIN_PCT = 0.02
-export const REAL_TRAIL_GIVEBACK_MAX_PCT = 0.06
+// LIVE_RULES below (they're tuned); these only catch absurd values. They used
+// to be tight (stop >= 2%, arm >= 6%, giveback >= 2%), and with hourly
+// volatility of ~0.5-1.5% the minimums won almost every time, which made the
+// tuned multipliers dead parameters. Kept wide so the multipliers decide.
+export const REAL_STOP_LOSS_MIN_PCT = 0.005
+export const REAL_STOP_LOSS_MAX_PCT = 0.15
+export const REAL_TRAIL_ARM_MIN_PCT = 0.01
+export const REAL_TRAIL_ARM_MAX_PCT = 0.3
+export const REAL_TRAIL_GIVEBACK_MIN_PCT = 0.005
+export const REAL_TRAIL_GIVEBACK_MAX_PCT = 0.1
 export const REAL_MOONSHOT_VOL_MULT = 20
 export const REAL_MOONSHOT_MIN_GAIN = 0.3
 export const REAL_MOONSHOT_MAX_GAIN = 3.0
@@ -137,9 +140,12 @@ export const LIVE_RULES: RuleParams = {
   rsiMin: 40,
   rsiMax: 70,
   requireMacd: true,
-  stopLossVolMult: 2.0,
-  trailArmVolMult: 5,
-  trailGivebackVolMult: 1.5,
+  // ~2% stop / ~6% arm / ~2% giveback at a typical 0.7% hourly volatility —
+  // the same exits the old clamps effectively forced, until the tuner
+  // (scripts/tune.ts) picks better ones from real data.
+  stopLossVolMult: 3,
+  trailArmVolMult: 8,
+  trailGivebackVolMult: 3,
 }
 
 // How strongly each agent's "value" reading reacts to the shared market

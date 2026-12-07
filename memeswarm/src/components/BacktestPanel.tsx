@@ -20,6 +20,7 @@ const KRAKEN_GRANULARITY_OPTIONS: KrakenGranularity[] = ['5m', '15m', '1h', '4h'
 
 // Each basket asset needs its own OHLC call (Kraken's OHLC endpoint takes one
 // pair per call), so the basket is capped well inside the public rate limit.
+const HOUR_MS = 3_600_000
 const MAX_BASKET_ASSETS = 16
 const DEFAULT_BASKET_ASSETS = 12
 
@@ -50,6 +51,7 @@ export function BacktestPanel() {
   const [result, setResult] = useState<BacktestResult | null>(null)
   const [history, setHistory] = useState<BacktestResult[]>([])
   const [note, setNote] = useState<string | null>(null)
+  const [progress, setProgress] = useState<string | null>(null)
   const liquidUniverse = useSwarmStore((s) => s.universe)
 
   // Kraken's tradable roster isn't known until we ask it — discovered once,
@@ -80,29 +82,46 @@ export function BacktestPanel() {
       // USD volume); alphabetical only until the live engine has ranked it.
       const liquid = liquidUniverse.map((u) => krakenAssets.find((a) => a.label === u.symbol)).filter((a): a is KrakenAsset => !!a)
       const basket = (liquid.length > 0 ? liquid : krakenAssets).slice(0, basketCount)
-      const gran = fitKrakenGranularity(days, krakenGranularity)
-      setNote(gran !== krakenGranularity ? `Using ${gran} candles — Kraken serves at most 720 per pair, so ${krakenGranularity} can't cover ${days} days.` : null)
+      // Always hourly candles — the timeframe the live engine trades on.
+      // Kraken only serves its last 720 (30 days); past that, Binance's
+      // hourly history for the same pairs.
+      const useKraken = days <= 30
+      setNote(useKraken ? null : `Hourly candles from Binance — Kraken only serves the last 30 days of hourly history.`)
       setError(null)
       setRunning(true)
-      Promise.allSettled(basket.map((a) => fetchKrakenOHLC(a.pairKey, gran, days)))
-        .then((results) => {
-          const assets: RealBasketAsset[] = []
-          let msPerCandle = 0
-          results.forEach((r, i) => {
-            if (r.status === 'fulfilled') {
-              assets.push({ label: basket[i].label, candles: r.value.candles })
-              msPerCandle = r.value.msPerCandle
-            }
-          })
-          if (assets.length === 0) throw new Error('No basket assets resolved — Kraken may be unreachable')
-          const res = runBacktestOnRealBasket(assets, msPerCandle)
-          setResult(res)
-          setHistory((prev) => [res, ...prev].slice(0, 5))
-        })
+      ;(async () => {
+        const assets: RealBasketAsset[] = []
+        const missing: string[] = []
+        for (const [i, a] of basket.entries()) {
+          setProgress(`fetching ${a.label} (${i + 1}/${basket.length})`)
+          try {
+            const { candles } = useKraken
+              ? await fetchKrakenOHLC(a.pairKey, '1h', days)
+              : await fetchHistoricalCloses(`${a.label}USDT`, days, '1h')
+            assets.push({ label: a.label, candles })
+          } catch {
+            missing.push(a.label)
+          }
+          // one request at a time, inside Kraken's public rate limit
+          if (useKraken) await new Promise((r) => setTimeout(r, 1100))
+        }
+        if (assets.length === 0) throw new Error(`No basket assets resolved — ${useKraken ? 'Kraken' : 'Binance'} may be unreachable`)
+        if (missing.length > 0) {
+          setNote((n) => `${n ? n + ' ' : ''}Left out (no data): ${missing.join(', ')}.`)
+        }
+        setProgress('simulating 8 seeds…')
+        await new Promise((r) => setTimeout(r, 30)) // let the progress text paint
+        const res = runBacktestOnRealBasket(assets, HOUR_MS)
+        setResult(res)
+        setHistory((prev) => [res, ...prev].slice(0, 5))
+      })()
         .catch((e: unknown) => {
           setError(e instanceof Error ? e.message : 'Failed to fetch basket historical data')
         })
-        .finally(() => setRunning(false))
+        .finally(() => {
+          setRunning(false)
+          setProgress(null)
+        })
       return
     }
 
@@ -154,12 +173,10 @@ export function BacktestPanel() {
         <p className="mb-3 font-mono text-[10px] leading-snug text-slate-600">
           {mode === 'basket' ? (
             <>
-              Runs the EXACT live rule set (ATR-scaled stop/trail/take-profit, entry requires a confirmed MA trend
-              AND real RSI/MACD momentum, picked across several assets at once) against real historical Kraken
-              closes for {basketCount} of Kraken's{' '}
-              {krakenAssets ? krakenAssets.length.toLocaleString() : '…'} discovered USD/USDT pairs. Only the PRICE
-              series is real; SCOUT/SENTIMENT/WHALE-WATCH are approximated from real price momentum. This is the
-              mode that validates what's actually trading live.
+              Replays the exact live strategy — same rules, same hourly candles, same 0.40% fee per side — on
+              real history for the {basketCount} most liquid pairs the live desk trades. Same data always gives
+              the same answer: it runs 8 fixed seeds and shows the median, with the best-to-worst spread. Only
+              the PRICE series is real; SCOUT/SENTIMENT/WHALE-WATCH are approximated from real price momentum.
             </>
           ) : (
             <>
@@ -185,7 +202,7 @@ export function BacktestPanel() {
                   : 'border-void-border bg-void-raised text-slate-400 hover:border-slate-600')
               }
             >
-              {m === 'basket' ? 'BASKET · KRAKEN' : 'SINGLE ASSET'}
+              {m === 'basket' ? 'BASKET · LIVE RULES' : 'SINGLE ASSET'}
             </button>
           ))}
         </div>
@@ -228,26 +245,13 @@ export function BacktestPanel() {
               />
               <span className="font-mono text-[10px] text-slate-600">days</span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-mono text-[10px] text-slate-600">candles</span>
-              <select
-                value={krakenGranularity}
-                onChange={(e) => setKrakenGranularity(e.target.value as KrakenGranularity)}
-                className="rounded-md border border-void-border bg-void-raised px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-amber/50"
-              >
-                {KRAKEN_GRANULARITY_OPTIONS.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <span className="font-mono text-[10px] text-slate-600">1h candles · the live timeframe</span>
             <button
               onClick={run}
               disabled={running || !krakenAssets || krakenAssets.length === 0}
               className="rounded-md border border-amber/40 bg-amber/10 px-3 py-1 font-mono text-[10px] font-bold tracking-wide text-amber-soft transition hover:bg-amber/20 disabled:opacity-50"
             >
-              {running ? 'FETCHING…' : 'RUN BACKTEST'}
+              {running ? (progress ?? 'FETCHING…') : 'RUN BACKTEST'}
             </button>
           </div>
         ) : (
@@ -395,6 +399,12 @@ export function BacktestPanel() {
                 value={`${formatSigned(result.totalPnl)} (${formatPct(result.totalPnlPct, 1)})`}
                 positive={result.totalPnl >= 0}
               />
+              {result.seedSpread && (
+                <Stat
+                  label={`RANGE · ${result.seedSpread.runs} SEEDS`}
+                  value={`${formatPct(result.seedSpread.minPct, 1)} … ${formatPct(result.seedSpread.maxPct, 1)}`}
+                />
+              )}
               <Stat label="HIT RATE" value={`${result.hitRatePct.toFixed(1)}% · ${result.wins}W/${result.losses}L`} />
               <Stat
                 label="PROFIT FACTOR"

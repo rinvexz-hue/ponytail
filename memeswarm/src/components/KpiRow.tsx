@@ -80,11 +80,15 @@ export function KpiRow() {
           </span>
         }
       >
-        <AnimatedNumber
-          value={kpis.hitRatePct}
-          format={(v) => `${v.toFixed(1)}%`}
-          className="font-mono text-2xl font-bold text-slate-100"
-        />
+        {kpis.wins + kpis.losses === 0 ? (
+          <span className="font-mono text-2xl font-bold text-slate-500">—</span>
+        ) : (
+          <AnimatedNumber
+            value={kpis.hitRatePct}
+            format={(v) => `${v.toFixed(1)}%`}
+            className="font-mono text-2xl font-bold text-slate-100"
+          />
+        )}
         <Sparkline data={kpis.hitRateSeries} color="#38bdf8" />
       </KpiCard>
     </div>
