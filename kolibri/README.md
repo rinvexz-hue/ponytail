@@ -100,11 +100,33 @@ The same `Desk` code runs backtest, paper and live; only the price source and ad
   KOLIBRI's edge filters (regime, 4h, score, cost, expected-R, blackouts, time stop) to measure
   the rules as-is. Risk limits, data health and exchange-side stops still apply.
 
+## Casino maths: Markt and Kwant tabs
+
+Two dashboard tabs, same style as the rest (screenshots in `docs/screenshots/markt-*`, `kwant-*`):
+
+- **Markt** (needs the running desk, `GET /api/market`): 15m candles or Heikin-Ashi with VWAP
+  (UTC day) and Bollinger(20, 2), bid/ask ladder, depth, spread vs the gate, trade tape, whale
+  prints (≥ 5× median trade), volume profile, delta and cumulative delta, correlation matrix with
+  "n positions = x real bets", realised volatility. Derivatives / on-chain panels are deliberately
+  absent: Kraken spot has no funding, OI, liquidations or options, and no on-chain feed is tested.
+- **Kwant** (journals only, works without the desk): the casino checklist (EV after costs, enough
+  trades for the win-rate band to clear break-even, t-score vs the luck bar, unseen data after the
+  AI design cutoff, risk ≤ ½ Kelly, edge survives halving, correlated coins = one bet, code places
+  orders), the four numbers, cumulative R + underwater, return histogram, Monte Carlo of the next
+  100 trades, what 10 losses cost per risk level, break-even win rates, recovery after drawdown.
+
+The same rules are enforced, not only displayed (`auditor/edge.py`, every number checked against
+the guide's worked examples in `tests/test_edge.py`):
+graduation adds `oos.t_score` ≥ max(3.0, best t of `ideas_tested` zero-edge ideas),
+`oos.edge_after_haircut_r` > 0 and (live stage) `oos.half_kelly_pct` ≥ risk per trade; the risk
+officer sizes same-direction coins by their effective number of bets n / (1 + (n−1)ρ); drift flags
+a live edge below half the backtest; optimizer holdout and walk-forward refits keep a 1-day gap.
+
 ## Gates (first failing gate is journaled)
 
 `0_venue_no_short`, `0_dedup`, `0_warmup` (webhook), `1_regime`, `1_target` (webhook), `1_stop_distance`, `2_htf`, `2_leader`, `3_spread`,
 `3_slippage`, `score`, `4_cost`, `4_net_r`, `5_data_gap`, `5_stale`, `5_clock`, `5_venue`, `6_blackout`,
-`7_cooldown`, `8_risk_*`. Each has a pass **and** a fail test (`tests/test_gates.py`).
+`7_cooldown`, `8_risk_*` (incl. `8_risk_correlated`). Each has a pass **and** a fail test (`tests/test_gates.py`).
 
 ## Deliberate deviations from the brief (and why)
 

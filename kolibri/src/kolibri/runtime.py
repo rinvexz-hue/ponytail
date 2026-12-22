@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import signal
+from collections import deque
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from kolibri.backtest.metrics import max_drawdown_pct
 from kolibri.core.config import Config
 from kolibri.core.journal import Journal
 from kolibri.core.models import MINUTE_MS, Book
+from kolibri.dashboard.market import market_view
 from kolibri.desk import Desk
 from kolibri.scout.scout import BarBuilder, Scout, now_ms
 
@@ -86,12 +88,14 @@ class Runtime:
         # dashboard). Live adapter calls await the network, and without it two tasks could interleave
         # inside the Executioner (e.g. place two stops). Ceiling: a slow REST call delays tick handling.
         self.lock = asyncio.Lock()
+        self.tape: dict[str, deque[tuple[int, float, float, bool]]] = {s: deque(maxlen=80) for s in cfg.symbols}
         self.servers: dict[str, Any] = {}  # coroutine name -> uvicorn server: stopped via should_exit, not cancel
         self.started_ms = now_ms()
 
     # ---- market callbacks --------------------------------------------------------------------
     async def on_trade(self, sym: str, ts: int, price: Decimal, qty: Decimal, taker_buy: bool) -> None:
         self.builder.on_trade(sym, ts, price, qty, taker_buy)
+        self.tape[sym].append((ts, float(price), float(qty), taker_buy))  # dashboard trade tape only
         async with self.lock:
             if self.paper:
                 assert isinstance(self.adapter, SimBroker)
@@ -339,6 +343,9 @@ class Runtime:
         await self.shutdown()
 
     # ---- dashboard state -----------------------------------------------------------------------
+    def market(self) -> dict[str, Any]:
+        return market_view(self.desk, self.tape)
+
     def snapshot(self) -> dict[str, Any]:
         now = now_ms()
         d, risk = self.desk, self.desk.risk

@@ -209,7 +209,7 @@ class FeatureEngine:
         self.vol_by_minute: dict[int, deque[float]] = {}
         self.vol60 = Rolling(60)
         self.taker = EMA(5)
-        self.bars: deque[Bar] = deque(maxlen=30)
+        self.bars: deque[Bar] = deque(maxlen=96)  # one day of 15m bars: swing needs 21, the dashboard shows all
         self.cvd = 0.0
         self.cvd_hist: deque[tuple[float, float]] = deque(maxlen=11)
         self.rsi7_hist: deque[float] = deque(maxlen=4)

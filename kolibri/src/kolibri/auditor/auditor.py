@@ -52,6 +52,9 @@ def drift(j: Journal, baseline: dict[str, Any], since_ts: int = 0, min_trades: i
     flags = []
     if live_exp < baseline.get("expectancy_r", 0.0) - 0.15:
         flags.append(f"gemiddelde per trade live {live_exp:+.2f} R vs backtest {baseline['expectancy_r']:+.2f} R")
+    base_exp = baseline.get("expectancy_r", 0.0)
+    if base_exp > 0 and live_exp < 0.5 * base_exp:  # published edges lose about half once live
+        flags.append(f"edge gehalveerd: live {live_exp:+.2f} R is minder dan de helft van backtest {base_exp:+.2f} R")
     if live_wr < baseline.get("win_rate", 0.0) - 0.10:
         flags.append(f"winstpercentage live {live_wr:.0%} vs backtest {baseline['win_rate']:.0%}")
     return flags

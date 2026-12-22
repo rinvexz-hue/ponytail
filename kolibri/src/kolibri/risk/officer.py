@@ -5,9 +5,11 @@ Config is frozen at startup, so no reload can loosen limits mid-trade."""
 
 from __future__ import annotations
 
+import statistics
 from dataclasses import dataclass
 from decimal import Decimal
 
+from kolibri.auditor.edge import effective_bets
 from kolibri.core.config import Config
 from kolibri.core.journal import Journal
 from kolibri.core.models import (
@@ -183,6 +185,17 @@ class RiskOfficer:
         gross_open = sum((p.qty * p.entry for p in positions), D0)
         headroom = v.max_leverage * self.equity * Decimal("0.98") - gross_open
         qty = max(D0, min(qty, floor_to(headroom / c.entry, spec.step)))
+        # coins that move together are one bet: same-direction legs may risk r x their effective number
+        peers = [(p.symbol, p.open_risk()) for p in positions if p.direction is c.direction]
+        peers += [(sym, risk) for sym, (sign, risk) in pending.items() if sign == c.direction.sign]
+        if peers:
+            own = corr.get(c.symbol, 1.0)  # unknown correlation counts as fully correlated (fail closed)
+            rho = statistics.mean(min(1.0, max(0.0, own * corr.get(sym, 1.0))) for sym, _ in peers)
+            n_eff = Decimal(repr(effective_bets(len(peers) + 1, rho)))
+            budget = risk_amount * n_eff - sum((risk for _, risk in peers), D0)
+            if budget <= 0:
+                return veto("8_risk_correlated", f"{len(peers) + 1} legs = {n_eff:.2f} real bets, budget used")
+            qty = min(qty, floor_to(budget / per_unit, spec.step))
         if self.canary_notional is not None:  # canary: real orders, deliberately tiny
             qty = min(qty, floor_to(self.canary_notional / c.entry, spec.step))
         if qty <= 0 or qty < spec.min_qty or qty * c.entry < spec.min_notional:

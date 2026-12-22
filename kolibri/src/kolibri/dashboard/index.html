@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KOLIBRI desk</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23ff8c32'/%3E%3C/svg%3E">
 <style>
 /* Palette: donkergroen basis, wit voor tekst, oranje als accent. Rood alleen voor de noodknop / kritiek. */
 :root {
@@ -146,6 +147,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   border: 2px solid var(--forest-500); color: var(--mist); }
 .step.done .dot { background: var(--mint); border-color: var(--mint); color: var(--forest-950); }
 .step.current .dot { border-color: var(--orange); color: var(--orange); }
+.step > div { min-width: 0; overflow-wrap: anywhere; }
 .step b { display: block; } .step ul { margin: 6px 0 0; padding-left: 18px; color: var(--mist); font-size: 12.5px; }
 .step li.ok::marker { content: "✓  "; color: var(--mint); } .step li.no::marker { content: "✗  "; color: var(--orange); }
 .step li.warn::marker { content: "!  "; color: var(--orange-soft); }
@@ -169,6 +171,34 @@ button:disabled { opacity: .45; cursor: not-allowed; }
   .meter { grid-template-columns: 1fr auto; gap: 6px 12px; }
   .meter .bar2 { grid-column: 1 / -1; grid-row: 2; }
 }
+/* market + quant tabs */
+.seg { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 12px; background: var(--forest-950);
+  border: 1px solid var(--forest-700); }
+.seg button { min-height: 34px; padding: 4px 12px; border: none; background: transparent; color: var(--mist); }
+.seg button[aria-pressed="true"] { background: var(--forest-800); color: var(--white); box-shadow: inset 0 -2px 0 var(--orange); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 0 0 10px; }
+.chartbox { position: relative; } .chartbox svg { width: 100%; display: block; }
+.ladder { display: grid; gap: 2px; font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.ladder .row { position: relative; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 3px 8px; border-radius: 6px; }
+.ladder .row i { position: absolute; inset: 0 auto 0 0; border-radius: 6px; opacity: .22; }
+.ladder .row.ask i { background: var(--orange); } .ladder .row.bid i { background: var(--mint); }
+.ladder .row span { position: relative; } .ladder .row span:nth-child(n+2) { text-align: right; }
+.ladder .ask span:first-of-type { color: var(--orange-soft); } .ladder .bid span:first-of-type { color: var(--mint); }
+.ladder .mid { text-align: center; color: var(--mist); font-size: 12px; padding: 5px 0; border-block: 1px dashed var(--forest-700); }
+.ladder .head { color: var(--moss); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.big-num { font-size: 30px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.heat { border-collapse: separate; border-spacing: 3px; width: auto; }
+.heat td, .heat th { text-align: center; padding: 8px 6px; min-width: 52px; border: none; border-radius: 6px; font-size: 12.5px; }
+.na { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px 24px; margin: 0; }
+.na div { padding: 10px 12px; border-left: 3px solid var(--forest-500); background: var(--forest-950); border-radius: 0 10px 10px 0; }
+.na b { display: block; } .na span { color: var(--mist); font-size: 12.5px; }
+.check { display: grid; grid-template-columns: 28px 1fr auto; gap: 4px 12px; align-items: start; padding: 10px 0;
+  border-bottom: 1px solid rgba(29, 74, 59, .55); }
+.check .mark { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 13px; }
+.check .mark.ok { background: rgba(95,211,154,.18); color: var(--mint); } .check .mark.no { background: rgba(255,140,50,.18); color: var(--orange); }
+.check .q small { display: block; color: var(--moss); font-size: 11.5px; } .check .v { text-align: right; font-variant-numeric: tabular-nums; }
+#m-tape th, #m-tape td { padding: 7px 6px; }
+tr.ours td { color: var(--white); font-weight: 700; background: rgba(255,140,50,.08); }
 h4.group { margin: 14px 0 2px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--mist); }
 </style>
 </head>
@@ -188,6 +218,8 @@ h4.group { margin: 14px 0 2px; font-size: 12px; text-transform: uppercase; lette
   <div id="msg" role="status" aria-live="polite"></div>
   <nav class="tabs" role="tablist" aria-label="Weergave">
     <button role="tab" id="t-desk" aria-controls="desk" aria-selected="true">Live desk</button>
+    <button role="tab" id="t-mkt" aria-controls="mkt" aria-selected="false">Markt</button>
+    <button role="tab" id="t-qnt" aria-controls="qnt" aria-selected="false">Kwant</button>
     <button role="tab" id="t-prog" aria-controls="prog" aria-selected="false">Voortgang naar live</button>
   </nav>
 </header>
@@ -255,6 +287,136 @@ h4.group { margin: 14px 0 2px; font-size: 12px; text-transform: uppercase; lette
       <div><dt>Paper</dt><dd>Oefenmodus met gesimuleerd geld en echte koersen. Live kan pas na het slagen van het graduatierapport.</dd></div>
       <div><dt>Noodstop</dt><dd>Sluit alle posities en stopt met handelen tot iemand bewust op "Hervatten" klikt.</dd></div>
     </dl></details>
+  </section>
+</main>
+<main id="mkt" role="tabpanel" aria-labelledby="t-mkt" hidden>
+  <section class="wide">
+    <h2>Koers (15 min candles)</h2>
+    <p class="lead">De laatste 24 uur in candles van 15 minuten, dezelfde candles waarop KOLIBRI zijn signalen beoordeelt (alleen gesloten candles). VWAP = gemiddelde prijs gewogen naar volume sinds 00:00 UTC; de band = Bollinger (20 candles, 2× de spreiding). Heikin-Ashi middelt de candles, zodat de trend rustiger te lezen is.</p>
+    <div class="toolbar"><div class="seg" id="m-sym" role="group" aria-label="Munt"></div>
+      <div class="seg" id="m-style" role="group" aria-label="Candle-stijl"><button aria-pressed="true" data-v="c">Candles</button><button aria-pressed="false" data-v="ha">Heikin-Ashi</button></div></div>
+    <div class="legend"><span style="--c:var(--mint)">stijgende candle</span><span style="--c:var(--orange)">dalende candle</span><span style="--c:var(--white)">VWAP (vandaag)</span><span class="dash" style="--c:var(--orange-soft)">Bollinger-band</span></div>
+    <div class="chartbox"><svg id="m-px" role="img" aria-label="Candle-grafiek van de geselecteerde munt"></svg><div class="ptip" id="tip-px"></div></div>
+  </section>
+
+  <section>
+    <h2>Orderboek: bied en laat</h2>
+    <p class="lead">De 10 beste koop- (groen) en verkooporders (oranje) die nu bij Kraken klaarstaan. De balk toont de hoeveelheid; "opgeteld" is wat je in totaal zou kopen of verkopen tot die prijs.</p>
+    <div class="ladder" id="m-ladder"></div>
+  </section>
+
+  <section>
+    <h2>Diepte</h2>
+    <p class="lead">Opgetelde koop- en verkoopkracht rond de middenprijs. Een steile wand = veel orders op één prijs; een vlakke kant = dun boek, daar schuift de prijs makkelijk.</p>
+    <div class="chartbox"><svg id="m-depth" role="img" aria-label="Diepte van het orderboek"></svg></div>
+  </section>
+
+  <section>
+    <h2>Spread</h2>
+    <p class="lead">Verschil tussen beste koop- en verkoopprijs, in basispunten (1 bp = 0,01 %). KOLIBRI opent niets boven <b id="m-maxspread">—</b> bp. De lijn toont de waarden sinds je deze tab opende.</p>
+    <div class="big-num" id="m-spread">—</div>
+    <div class="chartbox"><svg id="m-spark" role="img" aria-label="Spread over tijd"></svg></div>
+  </section>
+
+  <section>
+    <h2>Trade tape</h2>
+    <p class="lead">De laatste transacties op Kraken. Koop = iemand kocht tegen de laatprijs (koopdruk), verkoop = iemand verkocht tegen de biedprijs.</p>
+    <div id="m-tape"></div>
+  </section>
+
+  <section>
+    <h2>Walvis-trades</h2>
+    <p class="lead">Transacties van minstens 5× de gemiddelde (mediaan) ordergrootte in de tape. Groter bolletje = groter bedrag. Eén grote koper of verkoper kan de koers kort bewegen.</p>
+    <div class="chartbox"><svg id="m-whales" role="img" aria-label="Grote transacties naar tijd en prijs"></svg></div>
+  </section>
+
+  <section>
+    <h2>Volumeprofiel</h2>
+    <p class="lead">Hoeveel er de laatste 24 uur op elk prijsniveau verhandeld is. Het drukste niveau (oranje) werkt vaak als magneet of steun; de witte lijn is de huidige prijs.</p>
+    <div class="chartbox"><svg id="m-vp" role="img" aria-label="Volume per prijsniveau"></svg></div>
+  </section>
+
+  <section class="wide">
+    <h2>Koopdruk per candle (delta) en opgeteld</h2>
+    <p class="lead">Delta = gekocht tegen de laatprijs min verkocht tegen de biedprijs, per candle. De lijn telt alles op (cumulatieve delta): stijgt de koers terwijl de lijn daalt, dan stijgt hij zonder echte kopers.</p>
+    <div class="legend"><span style="--c:var(--mint)">meer kopers</span><span style="--c:var(--orange)">meer verkopers</span><span style="--c:var(--white)">opgeteld</span></div>
+    <div class="chartbox"><svg id="m-delta" role="img" aria-label="Delta per candle en cumulatieve delta"></svg></div>
+  </section>
+
+  <section>
+    <h2>Correlatie tussen munten</h2>
+    <p class="lead">Hoe sterk de munten samen bewegen (15 min rendementen, 0 = los, 1 = gelijk). Munten die samen bewegen zijn eigenlijk één bet: de risk officer verkleint daarom een tweede positie.</p>
+    <div class="scroll"><table class="heat" id="m-corr"></table></div>
+    <p class="muted" id="m-effbets"></p>
+  </section>
+
+  <section>
+    <h2>Volatiliteit</h2>
+    <p class="lead">Hoe hard elke munt beweegt, omgerekend naar een jaar (gerealiseerd, uit dezelfde 15 min rendementen). Hogere volatiliteit = wijdere stops = kleinere positie bij hetzelfde risico.</p>
+    <div id="m-vol"></div>
+  </section>
+
+  <section class="wide">
+    <h2>Bewust niet in dit dashboard</h2>
+    <p class="lead">Deze panelen zie je in andere trading desks, maar hier zouden ze niets betekenen of zelfs misleiden.</p>
+    <div class="na">
+      <div><b>Funding, open interest, liquidaties, basis</b><span>Bestaan alleen bij futures. KOLIBRI handelt spot op Kraken: geen hefboom, geen funding.</span></div>
+      <div><b>Opties: skew en IV-oppervlak</b><span>Kraken spot heeft geen opties; de data zou van een andere beurs komen en niet over onze orders gaan.</span></div>
+      <div><b>On-chain: wallets, token flow, inflows, holders, pools, swaps</b><span>Geen databron gekoppeld en niet getest als signaal. Pas toevoegen als het in een walk-forward test aantoonbaar helpt.</span></div>
+      <div><b>Renko, range bars, footprint, liquiditeits-heatmap</b><span>Op een horizon van 15 min tot 4 uur voegen ze weinig toe boven candles, delta en het orderboek hierboven.</span></div>
+    </div>
+  </section>
+</main>
+<main id="qnt" role="tabpanel" aria-labelledby="t-qnt" hidden>
+  <section class="wide verdict wait" id="q-verdict"><div class="big">…</div><h3>Laden…</h3></section>
+
+  <section class="wide">
+    <h2>Casino-checklist</h2>
+    <p class="lead">Elke strategie moet al deze vragen doorstaan voordat er echt geld op gaat. Eén ✗ = je bent de gokker, niet het casino: los die regel eerst op. Gemeten op de <span id="q-src">paper</span>-trades en het laatste graduatierapport.</p>
+    <div id="q-checks"></div>
+  </section>
+
+  <section class="wide">
+    <h2>De vier getallen achter elke trade</h2>
+    <p class="lead">Hoe vaak je wint, hoeveel, hoeveel je verliest en wat het kost. Alles in R: 1R = het bedrag dat je per trade riskeert.</p>
+    <div class="kpis" id="q-kpis"></div>
+  </section>
+
+  <section class="wide">
+    <h2>Resultaat opgeteld en terugval (in R)</h2>
+    <p class="lead">Boven: alle trades opgeteld. Onder: hoe ver je onder je hoogste punt zat. Verliesreeksen horen erbij; de vraag is of de lijn op lange termijn stijgt.</p>
+    <div class="chartbox"><svg id="q-eq" role="img" aria-label="Opgetelde R en terugval"></svg><div class="ptip" id="tip-eq"></div></div>
+  </section>
+
+  <section>
+    <h2>Verdeling van trade-resultaten</h2>
+    <p class="lead">Hoeveel trades op elk resultaat eindigden. De witte lijn is het gemiddelde; links van 0 zijn verliezen. Winkans zegt niets zonder deze vorm: veel kleine winsten en één groot verlies is een val.</p>
+    <div class="chartbox"><svg id="q-hist" role="img" aria-label="Histogram van trade-resultaten in R"></svg></div>
+  </section>
+
+  <section>
+    <h2>Monte Carlo: de volgende 100 trades</h2>
+    <p class="lead">300 keer de eigen trades in willekeurige volgorde getrokken. De band toont wat in 90 % van die toekomsten gebeurt; de lijn is het midden. Zakt de onderkant ver weg, dan kan een normale pech-periode pijn doen.</p>
+    <div class="chartbox"><svg id="q-mc" role="img" aria-label="Monte Carlo band van de volgende 100 trades"></svg></div>
+  </section>
+
+  <section>
+    <h2>Wat 10 verliezen op rij kosten</h2>
+    <p class="lead">Lange verliesreeksen zijn geen pech maar statistiek. Kies je inzet zo dat 10 op rij saai voelt, niet eng.</p>
+    <table id="q-streak"></table>
+    <p class="muted" id="q-streak-note"></p>
+  </section>
+
+  <section>
+    <h2>Break-even winkans</h2>
+    <p class="lead">Welke winkans je nodig hebt om quitte te spelen, per verhouding winst : verlies, met de echte kosten per trade erin. Haal je die op papier niet, stop dan.</p>
+    <table id="q-be"></table>
+  </section>
+
+  <section>
+    <h2>Herstel na terugval</h2>
+    <p class="lead">Verlies en winst zijn niet symmetrisch: na −50 % heb je +100 % nodig. Daarom is niet groot verliezen belangrijker dan groot winnen.</p>
+    <table id="q-rec"></table>
   </section>
 </main>
 <main id="prog" role="tabpanel" aria-labelledby="t-prog" hidden>
@@ -341,6 +503,7 @@ const GATE = {
   "8_risk_symbol_busy": ["Al een positie in deze munt", "max één tegelijk per munt", "neutral"],
   "8_risk_max_positions": ["Max aantal posities", "alle posities in gebruik", "attn"],
   "8_risk_same_direction": ["Te veel dezelfde kant op", "munten bewegen samen", "attn"],
+  "8_risk_correlated": ["Zelfde bet als een open positie", "munt beweegt mee met wat al open staat", "attn"],
   "8_risk_min_notional": ["Order te klein", "onder minimum van de beurs", "neutral"],
   "8_risk_net_exposure": ["Netto blootstelling te hoog", "te veel geld één kant op", "attn"],
   "8_risk_heat": ["Totaalrisico vol", "som van alle open risico's op max", "attn"],
@@ -422,14 +585,21 @@ function chart(pts) {
 }
 
 let QUOTE = "";
-function render(s) {
-  QUOTE = s.quote || "";
-  $("venue").textContent = (s.venue || "").replace(/^./, c => c.toUpperCase());
+function headerChips(s) {
   const live = s.mode === "live";
   $("mode").className = "chip " + (live ? "crit" : "good");
   $("mode").textContent = live ? "LIVE · echt geld" : "PAPER · oefengeld";
   $("halt").className = "chip " + (s.halted ? "crit" : "good");
   $("halt").textContent = s.halted ? "GESTOPT · " + s.halted : "Actief · mag handelen";
+}
+async function refreshHeader() {  // other tabs: keep "paper/live" and "halted" visible without re-rendering the desk
+  if (!$("tok").value) return;
+  try { const r = await fetch("/api/state", { headers: hdr() }); if (r.ok) headerChips(await r.json()); } catch (e) {}
+}
+function render(s) {
+  QUOTE = s.quote || "";
+  $("venue").textContent = (s.venue || "").replace(/^./, c => c.toUpperCase());
+  headerChips(s);
   kpis(s);
   document.querySelectorAll(".lim-risk").forEach(e => e.textContent = nl((s.limits || {}).risk_per_trade_pct));
 
@@ -501,6 +671,9 @@ const CHECK_NL = {
   "oos.positive_symbols": ["Backtest: winstgevende munten", "van BTC, ETH, SOL, XRP"],
   "oos.mc_p95_max_dd_pct": ["Stresstest: terugval in slecht scenario (%)", "1000× de trades geschud"],
   "stability.min_expectancy_r": ["Robuustheid bij ±20 % instellingen (R)", "moet boven 0 blijven"],
+  "oos.t_score": ["Backtest: t-score (geluk of kunde)", "gemiddelde t.o.v. de ruis; lat stijgt met het aantal geteste ideeën"],
+  "oos.edge_after_haircut_r": ["Backtest: edge als die live maar de helft is (R)", "halve bruto edge min volle kosten"],
+  "oos.half_kelly_pct": ["Backtest: halve Kelly (%)", "moet minstens het risico per trade zijn"],
   "paper.days": ["Paper: aantal dagen", "met oefengeld op echte koersen"],
   "paper.trades_for_canary": ["Paper: trades", "nodig voor de canary"],
   "paper.expectancy_not_negative": ["Paper: gemiddelde per trade (R)", "mag niet negatief zijn"],
@@ -601,21 +774,275 @@ async function refreshProgress() {
   try {
     const r = await fetch("/api/progress", { headers: hdr() });
     if (r.status === 401) { $("msg").textContent = "Toegangscode klopt niet."; return; }
-    if (r.ok) { renderProgress(await r.json()); $("msg").textContent = "Voortgang bijgewerkt " + new Date().toLocaleTimeString("nl-NL"); }
+    if (r.ok) { const p = await r.json(); renderProgress(p); renderQuant(p.quant); $("msg").textContent = "Voortgang bijgewerkt " + new Date().toLocaleTimeString("nl-NL"); }
   } catch (e) {}
+}
+
+
+// ---- shared SVG helpers (market + quant tabs) ------------------------------------------------
+function frame(id, H) { const svg = $(id), W = svg.clientWidth || 640; svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.height = H + "px"; return [svg, W]; }
+const scale = (d0, d1, r0, r1) => (v) => r0 + (v - d0) / ((d1 - d0) || 1) * (r1 - r0);
+const blank = (svg, W, H, text) => { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--moss)">${esc(text)}</text>`; };
+const pxd = (v) => v < 10 ? 4 : v < 1000 ? 2 : 1;
+const fpx = (v) => nl(v, pxd(Math.abs(v)));
+const hm = (ms) => new Date(ms).toISOString().slice(11, 16);
+const dhm = (ms) => { const d = new Date(ms); return `${String(d.getUTCDate()).padStart(2, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")} ${hm(ms)}`; };
+const grid = (P, W, Y, vals, fmt) => vals.map(v => `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--forest-700)" stroke-dasharray="3 4"/>
+  <text x="${P.l - 8}" y="${Y(v) + 4}" text-anchor="end" font-size="11" fill="var(--mist)">${fmt(v)}</text>`).join("");
+
+// ---- Markt ------------------------------------------------------------------------------------
+let MKT = null, MSYM = null, MSTYLE = "c";
+const SPREADS = {};
+function heikin(bars) {
+  let po = null, pc = null;
+  return bars.map(([t, o, h, l, c, v, d]) => {
+    const hc = (o + h + l + c) / 4, ho = po == null ? (o + c) / 2 : (po + pc) / 2;
+    po = ho; pc = hc;
+    return [t, ho, Math.max(h, ho, hc), Math.min(l, ho, hc), hc, v, d];
+  });
+}
+function bollinger(closes, n = 20, k = 2) {
+  return closes.map((_, i) => {
+    if (i + 1 < n) return null;
+    const w = closes.slice(i + 1 - n, i + 1), m = w.reduce((a, b) => a + b, 0) / n;
+    const sd = Math.sqrt(w.reduce((a, b) => a + (b - m) ** 2, 0) / n);
+    return [m - k * sd, m, m + k * sd];
+  });
+}
+function vwap(bars) {  // anchored at 00:00 UTC, typical price x volume (same as the feature engine)
+  let day = -1, pv = 0, vv = 0;
+  return bars.map(([t, o, h, l, c, v]) => {
+    const d = Math.floor(t / 86400000); if (d !== day) { day = d; pv = 0; vv = 0; }
+    pv += (h + l + c) / 3 * v; vv += v; return vv > 0 ? pv / vv : c;
+  });
+}
+function priceChart(raw) {
+  const H = 300, [svg, W] = frame("m-px", H), P = { l: 70, r: 14, t: 10, b: 24 };
+  if (!raw.length) return blank(svg, W, H, "Nog geen gesloten 15 min candles — wacht op de eerste candles na de start");
+  const bars = MSTYLE === "ha" ? heikin(raw) : raw, bb = bollinger(raw.map(b => b[4])), vw = vwap(raw);
+  const lo = Math.min(...bars.map(b => b[3]), ...bb.filter(Boolean).map(b => b[0])), hi = Math.max(...bars.map(b => b[2]), ...bb.filter(Boolean).map(b => b[2]));
+  const pad = (hi - lo) * 0.06 || 1, n = bars.length, step = (W - P.l - P.r) / n, X = (i) => P.l + step * (i + 0.5);
+  const Y = scale(lo - pad, hi + pad, H - P.b, P.t), cw = Math.max(1.5, step * 0.62);
+  let g = grid(P, W, Y, [lo, (lo + hi) / 2, hi], fpx);
+  const band = bb.map((b, i) => b && [X(i), Y(b[2]), Y(b[0]), Y(b[1])]).filter(Boolean);
+  if (band.length > 1) {
+    g += `<path d="M${band.map(b => b[0].toFixed(1) + "," + b[1].toFixed(1)).join("L")}L${band.slice().reverse().map(b => b[0].toFixed(1) + "," + b[2].toFixed(1)).join("L")}Z" fill="rgba(255,176,112,.08)"/>`;
+    for (const k of [1, 2, 3]) g += `<path d="M${band.map(b => b[0].toFixed(1) + "," + b[k].toFixed(1)).join("L")}" fill="none" stroke="var(--orange-soft)" stroke-width="1" stroke-dasharray="${k === 3 ? "2 3" : "5 4"}" opacity=".8"/>`;
+  }
+  g += bars.map(([t, o, h, l, c], i) => { const up = c >= o, col = up ? "var(--mint)" : "var(--orange)";
+    return `<line x1="${X(i)}" x2="${X(i)}" y1="${Y(h)}" y2="${Y(l)}" stroke="${col}"/><rect x="${X(i) - cw / 2}" y="${Y(Math.max(o, c))}" width="${cw}" height="${Math.max(1, Math.abs(Y(o) - Y(c)))}" fill="${col}" rx="1"/>`; }).join("");
+  g += `<path d="M${vw.map((v, i) => X(i).toFixed(1) + "," + Y(v).toFixed(1)).join("L")}" fill="none" stroke="var(--white)" stroke-width="1.5" opacity=".9"/>`;
+  g += `<text x="${P.l}" y="${H - 6}" font-size="11" fill="var(--moss)">${dhm(bars[0][0])} UTC</text><text x="${W - P.r}" y="${H - 6}" text-anchor="end" font-size="11" fill="var(--moss)">${dhm(bars[n - 1][0] + MKT.signal_minutes * 60000)} UTC</text>`;
+  svg.innerHTML = g + `<rect id="m-px-hit" x="${P.l}" y="0" width="${W - P.l - P.r}" height="${H}" fill="transparent"/>`;
+  const tip = $("tip-px");
+  $("m-px-hit").onmousemove = (e) => {
+    const r = svg.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - r.left) * W / r.width - P.l) / step)));
+    const [t, o, h, l, c] = raw[i];
+    tip.style.display = "block"; tip.style.left = Math.min(X(i) * r.width / W + 10, r.width - 230) + "px"; tip.style.top = "6px";
+    tip.innerHTML = `<b>${hm(t)} UTC</b> · open ${fpx(o)} · hoog ${fpx(h)}<br>laag ${fpx(l)} · slot ${fpx(c)} · VWAP ${fpx(vw[i])}`;
+  };
+  $("m-px-hit").onmouseleave = () => { tip.style.display = "none"; };
+}
+function ladder(book) {
+  if (!book || !book.bids.length) { $("m-ladder").innerHTML = `<span class="muted">Nog geen orderboek ontvangen.</span>`; return; }
+  const asks = book.asks.slice(0, 10), bids = book.bids.slice(0, 10), mx = Math.max(...asks.map(a => a[1]), ...bids.map(b => b[1]));
+  const rows = (lv, side) => { let cum = 0; return lv.map(([p, q]) => { cum += p * q; return [p, q, cum]; })
+    .map(([p, q, cum]) => `<div class="row ${side}"><i style="width:${(q / mx * 100).toFixed(1)}%"></i><span>${fpx(p)}</span><span>${nl(q, 4)}</span><span>${nl(cum, 0)}</span></div>`); };
+  const mid = (book.bids[0][0] + book.asks[0][0]) / 2;
+  $("m-ladder").innerHTML = `<div class="row head"><span>Prijs</span><span>Hoeveelheid</span><span>Opgeteld (${esc(QUOTE || MKT.quote)})</span></div>`
+    + rows(asks, "ask").reverse().join("") + `<div class="mid">midden ${fpx(mid)} · spread ${nl(book.spread_bps)} bp</div>` + rows(bids, "bid").join("");
+}
+function depth(book) {
+  const H = 200, [svg, W] = frame("m-depth", H), P = { l: 56, r: 14, t: 10, b: 24 };
+  if (!book || !book.bids.length) return blank(svg, W, H, "Nog geen orderboek");
+  const cumul = (lv) => { let c = 0; return lv.map(([p, q]) => [p, c += q]); };
+  const b = cumul(book.bids), a = cumul(book.asks), lo = b[b.length - 1][0], hi = a[a.length - 1][0];
+  const top = Math.max(b[b.length - 1][1], a[a.length - 1][1]), X = scale(lo, hi, P.l, W - P.r), Y = scale(0, top * 1.08, H - P.b, P.t);
+  const stepPath = (pts) => pts.map((p, i) => (i ? `H${X(p[0]).toFixed(1)}V${Y(p[1]).toFixed(1)}` : `M${X(p[0]).toFixed(1)},${Y(0)}V${Y(p[1]).toFixed(1)}`)).join("");
+  const area = (pts, col) => `<path d="${stepPath(pts)}V${Y(0)}Z" fill="${col}" fill-opacity=".18"/><path d="${stepPath(pts)}" fill="none" stroke="${col}" stroke-width="1.8"/>`;
+  svg.innerHTML = grid(P, W, Y, [0, top / 2, top], (v) => nl(v, v < 10 ? 2 : 0)) + area(b, "var(--mint)") + area(a, "var(--orange)")
+    + `<text x="${P.l}" y="${H - 6}" font-size="11" fill="var(--moss)">${fpx(lo)}</text><text x="${W - P.r}" y="${H - 6}" text-anchor="end" font-size="11" fill="var(--moss)">${fpx(hi)}</text>`;
+}
+function spark(sym, book, maxBps) {
+  const arr = SPREADS[sym] = SPREADS[sym] || [];
+  if (book) { arr.push(book.spread_bps); if (arr.length > 150) arr.shift(); }
+  $("m-spread").textContent = book ? nl(book.spread_bps) + " bp" : "—";
+  $("m-spread").className = "big-num " + (book && maxBps != null && book.spread_bps > maxBps ? "neg" : "pos");
+  const H = 90, [svg, W] = frame("m-spark", H), P = { l: 8, r: 8, t: 8, b: 8 };
+  if (arr.length < 2) return blank(svg, W, H, "De lijn groeit zolang deze tab open staat");
+  const hi = Math.max(...arr, maxBps || 0), X = scale(0, arr.length - 1, P.l, W - P.r), Y = scale(0, hi * 1.1, H - P.b, P.t);
+  svg.innerHTML = (maxBps != null ? `<line x1="${P.l}" x2="${W - P.r}" y1="${Y(maxBps)}" y2="${Y(maxBps)}" stroke="var(--orange)" stroke-dasharray="5 4"/><text x="${W - P.r}" y="${Y(maxBps) - 4}" text-anchor="end" font-size="11" fill="var(--orange-soft)">grens ${nl(maxBps, 0)} bp</text>` : "")
+    + `<path d="M${arr.map((v, i) => X(i).toFixed(1) + "," + Y(v).toFixed(1)).join("L")}" fill="none" stroke="var(--mint)" stroke-width="1.8"/>`;
+}
+function tape(tr) {
+  const rows = tr.slice(-20).reverse();
+  $("m-tape").innerHTML = rows.length ? `<table><thead><tr><th>Tijd (UTC)</th><th>Prijs</th><th>Hoeveelheid</th><th>Kant</th></tr></thead><tbody>${rows.map(([t, p, q, buy]) =>
+    `<tr><td>${new Date(t).toISOString().slice(11, 19)}</td><td class="${buy ? "pos" : "neg"}">${fpx(p)}</td><td>${nl(q, 4)}</td><td><span class="chip ${buy ? "good" : "attn"}">${buy ? "koop" : "verkoop"}</span></td></tr>`).join("")}</tbody></table>`
+    : `<span class="muted">Nog geen transacties ontvangen.</span>`;
+}
+function whales(tr) {
+  const H = 200, [svg, W] = frame("m-whales", H), P = { l: 64, r: 14, t: 14, b: 24 };
+  if (tr.length < 5) return blank(svg, W, H, "Te weinig transacties om grote orders te herkennen");
+  const notional = tr.map(([, p, q]) => p * q), med = notional.slice().sort((a, b) => a - b)[Math.floor(notional.length / 2)];
+  const big = tr.map((t, i) => [...t, notional[i]]).filter(t => t[4] >= 5 * med);
+  const t0 = tr[0][0], t1 = tr[tr.length - 1][0], ps = tr.map(t => t[1]), lo = Math.min(...ps), hi = Math.max(...ps), pad = (hi - lo) * 0.15 || lo * 0.0005;
+  const X = scale(t0, t1, P.l, W - P.r), Y = scale(lo - pad, hi + pad, H - P.b, P.t), mxN = Math.max(...notional);
+  let g = grid(P, W, Y, [lo, hi], fpx) + `<path d="M${tr.map(t => X(t[0]).toFixed(1) + "," + Y(t[1]).toFixed(1)).join("L")}" fill="none" stroke="var(--forest-500)" stroke-width="1.2"/>`;
+  g += big.map(([t, p, q, buy, n]) => `<circle cx="${X(t)}" cy="${Y(p)}" r="${(3 + Math.sqrt(n / mxN) * 14).toFixed(1)}" fill="${buy ? "var(--mint)" : "var(--orange)"}" fill-opacity=".45" stroke="${buy ? "var(--mint)" : "var(--orange)"}"><title>${buy ? "koop" : "verkoop"} ${nl(q, 4)} @ ${fpx(p)} = ${nl(n, 0)}</title></circle>`).join("");
+  g += `<text x="${P.l}" y="${H - 6}" font-size="11" fill="var(--moss)">${big.length} grote transactie(s) · drempel ${nl(5 * med, 0)} ${esc(MKT.quote)}</text>`;
+  svg.innerHTML = g;
+}
+function volumeProfile(bars) {
+  const H = 240, [svg, W] = frame("m-vp", H), P = { l: 70, r: 14, t: 8, b: 8 };
+  if (!bars.length) return blank(svg, W, H, "Nog geen candles");
+  const lo = Math.min(...bars.map(b => b[3])), hi = Math.max(...bars.map(b => b[2])), N = 24, w = (hi - lo) / N || 1, vol = new Array(N).fill(0);
+  for (const [, , h, l, , v] of bars) {  // spread each candle's volume over the price bins it covered
+    const a = Math.max(0, Math.floor((l - lo) / w)), b = Math.min(N - 1, Math.floor((h - lo) / w));
+    for (let k = a; k <= b; k++) vol[k] += v / (b - a + 1);
+  }
+  const mx = Math.max(...vol), poc = vol.indexOf(mx), rowH = (H - P.t - P.b) / N, X = scale(0, mx, P.l, W - P.r), last = bars[bars.length - 1][4];
+  let g = vol.map((v, k) => `<rect x="${P.l}" y="${(H - P.b - (k + 1) * rowH + 1).toFixed(1)}" width="${(X(v) - P.l).toFixed(1)}" height="${Math.max(1, rowH - 2).toFixed(1)}" rx="2" fill="${k === poc ? "var(--orange)" : "var(--forest-500)"}"/>`).join("");
+  const yLast = H - P.b - (last - lo) / (hi - lo || 1) * (H - P.t - P.b);
+  g += `<line x1="${P.l}" x2="${W - P.r}" y1="${yLast}" y2="${yLast}" stroke="var(--white)" stroke-dasharray="4 3"/>`;
+  g += `<text x="${P.l - 8}" y="${(H - P.b - (poc + 0.5) * rowH + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--orange-soft)">${fpx(lo + (poc + 0.5) * w)}</text>
+        <text x="${P.l - 8}" y="${(yLast + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--white)">${fpx(last)}</text>`;
+  svg.innerHTML = g;
+}
+function deltaChart(bars) {
+  const H = 220, [svg, W] = frame("m-delta", H), P = { l: 70, r: 70, t: 10, b: 24 };
+  if (!bars.length) return blank(svg, W, H, "Nog geen candles");
+  const d = bars.map(b => b[6]); let c = 0; const cvd = d.map(x => c += x);
+  const m = Math.max(...d.map(Math.abs)) || 1, cl = Math.min(...cvd, 0), ch = Math.max(...cvd, 0), n = d.length, step = (W - P.l - P.r) / n;
+  const Y = scale(-m, m, H - P.b, P.t), Y2 = scale(cl, ch, H - P.b, P.t), X = (i) => P.l + step * (i + 0.5), bw = Math.max(1.5, step * 0.62);
+  let g = grid(P, W, Y, [-m, 0, m], (v) => nl(v, v && Math.abs(v) < 10 ? 2 : 0));
+  g += d.map((x, i) => `<rect x="${X(i) - bw / 2}" y="${Math.min(Y(0), Y(x))}" width="${bw}" height="${Math.max(1, Math.abs(Y(x) - Y(0)))}" fill="${x >= 0 ? "var(--mint)" : "var(--orange)"}" opacity=".85"/>`).join("");
+  g += `<path d="M${cvd.map((v, i) => X(i).toFixed(1) + "," + Y2(v).toFixed(1)).join("L")}" fill="none" stroke="var(--white)" stroke-width="1.8"/>`;
+  g += `<text x="${W - P.r + 6}" y="${Y2(cvd[n - 1]) + 4}" font-size="11.5" font-weight="700" fill="var(--white)">${signed(cvd[n - 1], 2)}</text>`;
+  svg.innerHTML = g;
+}
+function corrTable(m) {
+  if (!m.corr) { $("m-corr").innerHTML = `<tr><td class="muted">Nog te weinig candles (minstens 10 per munt).</td></tr>`; $("m-effbets").textContent = ""; return; }
+  const S = m.symbols.map(s => s.replace(m.quote, "")), offs = [];
+  const cell = (v, i, j) => { if (i !== j && v != null) offs.push(v); const a = v == null ? 0 : Math.max(0, v);
+    return `<td style="background:rgba(255,140,50,${(0.08 + a * 0.55).toFixed(2)})">${v == null ? "—" : nl(v, 2)}</td>`; };
+  $("m-corr").innerHTML = `<tr><th></th>${S.map(s => `<th>${esc(s)}</th>`).join("")}</tr>` + m.corr.map((row, i) => `<tr><th>${esc(S[i])}</th>${row.map((v, j) => cell(v, i, j)).join("")}</tr>`).join("");
+  const rho = offs.length ? offs.reduce((a, b) => a + b, 0) / offs.length : null, n = S.length;
+  $("m-effbets").innerHTML = rho == null ? "" : `Gemiddelde correlatie ${nl(rho, 2)}: ${n} posities zijn samen <b>${nl(n / (1 + (n - 1) * Math.max(0, rho)), 2)} echte bets</b>.`;
+}
+function volBars(m) {
+  if (!m.vol) { $("m-vol").innerHTML = `<span class="muted">Nog te weinig candles.</span>`; return; }
+  const mx = Math.max(...Object.values(m.vol), 1);
+  $("m-vol").innerHTML = Object.entries(m.vol).map(([s, v]) => `<div class="bar-row"><div class="name">${esc(s.replace(m.quote, ""))}<small>${nl(v, 0)} % per jaar</small></div>
+    <div class="track"><div class="bar" style="width:${(v / mx * 100).toFixed(1)}%"></div></div><div class="count">${nl(v, 0)}</div></div>`).join("");
+}
+function renderMarket(m) {
+  MKT = m; MAX_SPREAD = m.max_spread_bps;
+  if (!MSYM || !m.symbols.includes(MSYM)) MSYM = m.symbols[0];
+  $("m-sym").innerHTML = m.symbols.map(s => `<button data-v="${esc(s)}" aria-pressed="${s === MSYM}">${esc(s.replace(m.quote, ""))}</button>`).join("");
+  const d = m.data[MSYM];
+  priceChart(d.bars); ladder(d.book); depth(d.book); spark(MSYM, d.book, MAX_SPREAD); tape(d.tape); whales(d.tape);
+  volumeProfile(d.bars); deltaChart(d.bars); corrTable(m); volBars(m);
+  $("m-maxspread").textContent = MAX_SPREAD == null ? "—" : nl(MAX_SPREAD, 0);
+}
+let MAX_SPREAD = null;
+$("m-sym").onclick = (e) => { const v = e.target.dataset && e.target.dataset.v; if (v && MKT) { MSYM = v; renderMarket(MKT); } };
+$("m-style").onclick = (e) => { const v = e.target.dataset && e.target.dataset.v; if (!v) return; MSTYLE = v;
+  for (const b of $("m-style").children) b.setAttribute("aria-pressed", String(b.dataset.v === v)); if (MKT) priceChart(MKT.data[MSYM].bars); };
+async function refreshMarket() {
+  if (!$("tok").value) return;
+  try {
+    const r = await fetch("/api/market", { headers: hdr() });
+    if (r.status === 401) { $("msg").textContent = "Toegangscode klopt niet."; return; }
+    if (r.status === 409) { $("msg").textContent = "Marktdata komt van de draaiende desk. Start de desk met: kolibri run"; return; }
+    if (r.ok) { renderMarket(await r.json()); $("msg").textContent = "Markt bijgewerkt " + new Date().toLocaleTimeString("nl-NL") + " · ververst elke 2 s"; }
+  } catch (e) { $("msg").textContent = "Desk niet bereikbaar — draait het proces nog?"; }
+}
+
+// ---- Kwant ------------------------------------------------------------------------------------
+const pct = (x, d = 1) => x == null ? "—" : nl(x * 100, d) + " %";
+function renderQuant(q) {
+  $("q-src").textContent = q.source;
+  const ok = q.passed, tot = q.checklist.length, lvl = q.n === 0 ? "wait" : ok === tot ? "good" : ok >= tot - 2 ? "warn" : "bad";
+  const v = $("q-verdict"); v.className = "wide verdict " + lvl;
+  v.innerHTML = `<div class="big" aria-hidden="true">${ICON[lvl]}</div><h3>${q.n === 0 ? "Nog geen trades om door te rekenen" : ok === tot ? "Casino: elke check gehaald" : `Gokker: ${tot - ok} van ${tot} checks nog niet gehaald`}</h3>
+    <p>${q.n === 0 ? "De berekeningen verschijnen zodra paper trading trades oplevert." : `Gemiddeld <b>${signed(q.ev_r, 3)} R</b> per trade na kosten over ${q.n} ${esc(q.source)}-trades. Het casino vraagt nooit of de volgende draai wint: het vraagt of de wiskunde klopt over duizend draaien.`}</p>`;
+  $("q-checks").innerHTML = q.checklist.map(c => `<div class="check"><span class="mark ${c.pass ? "ok" : "no"}" aria-label="${c.pass ? "gehaald" : "niet gehaald"}">${c.pass ? "✓" : "✗"}</span>
+    <div class="q">${esc(c.q)}<small>regel: ${esc(c.rule)}</small></div><div class="v"><b>${esc(c.value)}</b></div></div>`).join("");
+  const k = [
+    ["Verwachte winst per trade", signed(q.ev_r, 3) + " R", "na fees en slippage · moet boven 0", cls(q.ev_r)],
+    ["Winkans", pct(q.win_rate), q.n ? `95 % zeker tussen ${pct(q.ci[0], 0)} en ${pct(q.ci[1], 0)}` : "nog geen trades", ""],
+    ["Break-even winkans", pct(q.breakeven), "nodig om quitte te spelen met deze winst/verlies-verhouding", q.breakeven != null && q.win_rate > q.breakeven ? "pos" : "neg"],
+    ["Gemiddelde winst / verlies", `${signed(q.avg_win_r)} / ${signed(-q.avg_loss_r)} R`, `kosten per trade ${nl(q.cost_r, 3)} R`, ""],
+    ["t-score (geluk of kunde)", nl(q.t_score), `lat ${nl(q.required_t, 1)} · hoger = minder kans op toeval`, q.t_score >= q.required_t ? "pos" : "neg"],
+    ["Trades nodig", q.trades_needed == null ? "nooit" : `${q.n} / ${q.trades_needed}`, "tot de hele winkans-band boven break-even ligt", q.trades_needed != null && q.n >= q.trades_needed ? "pos" : "neg"],
+    ["Inzet vs halve Kelly", `${pct(q.risk, 2)} / ${pct(q.half_kelly, 2)}`, "risico per trade moet onder halve Kelly blijven", q.n && q.risk <= q.half_kelly ? "pos" : "neg"],
+    ["Langste verliesreeks", q.longest_streak, q.p_streak10_500 == null ? "—" : `kans op ≥ 10 op rij in 500 trades: ${pct(q.p_streak10_500, 0)}`, ""],
+  ];
+  $("q-kpis").innerHTML = k.map(([l, val, h, c]) => `<div class="kpi"><div class="label">${l}</div><div class="value ${c}">${esc(val)}</div><div class="help">${esc(h)}</div></div>`).join("");
+  eqChart(q.returns); histChart(q.returns); mcChart(q.monte_carlo);
+  $("q-streak").innerHTML = `<thead><tr><th>Risico per trade</th><th>Na 10 verliezen op rij</th></tr></thead><tbody>` + q.streak_cost.map(([r, dd]) =>
+    `<tr class="${Math.abs(Number(r) - q.risk * 100) < 1e-9 ? "ours" : ""}"><td>${nl(Number(r), 2)} %${Math.abs(Number(r) - q.risk * 100) < 1e-9 ? " <small>KOLIBRI</small>" : ""}</td><td>−${pct(dd)}</td></tr>`).join("") + "</tbody>";
+  $("q-streak-note").textContent = q.n ? `Langste reeks tot nu toe: ${q.longest_streak}. Dagstop na −2 %, weekstop na −5 %: bij 0,25 % per trade zijn dat ongeveer 8 en 20 verliezen.` : "";
+  const ratios = [[3, 1], [2, 1], [1.5, 1], [1, 1], [1, 2]], cost = q.cost_r || 0, payoff = q.avg_loss_r ? q.avg_win_r / q.avg_loss_r : null;
+  $("q-be").innerHTML = `<thead><tr><th>Winst : verlies</th><th>Nodige winkans</th></tr></thead><tbody>` + ratios.map(([w, l]) =>
+    `<tr><td>${nl(w, w % 1 ? 1 : 0)} : ${nl(l, 0)}</td><td>${pct((l + cost) / (w + l))}</td></tr>`).join("")
+    + (payoff ? `<tr class="ours"><td>${nl(payoff, 2)} : 1 <small>jouw trades</small></td><td>${pct(q.breakeven)}</td></tr>` : "") + "</tbody>";
+  $("q-rec").innerHTML = `<thead><tr><th>Terugval</th><th>Nodig om terug te komen</th></tr></thead><tbody>` + [0.1, 0.2, 0.3, 0.5, 0.75].map(d =>
+    `<tr><td>−${pct(d, 0)}</td><td>+${pct(d / (1 - d))}</td></tr>`).join("")
+    + (q.n ? `<tr class="ours"><td>−${nl(q.max_dd_pct, 2)} % <small>grootste tot nu toe</small></td><td>+${nl(q.recovery_pct, 2)} %</td></tr>` : "") + "</tbody>";
+}
+function eqChart(rs) {
+  const H = 260, [svg, W] = frame("q-eq", H), P = { l: 56, r: 70, t: 10, b: 24 }, split = 0.68;
+  if (!rs.length) return blank(svg, W, H, "Nog geen gesloten trades");
+  let c = 0, pk = 0; const cum = rs.map(r => c += r), dd = cum.map(v => (pk = Math.max(pk, v), v - pk));
+  const top = P.t + (H - P.t - P.b) * split, lo = Math.min(0, ...cum), hi = Math.max(0, ...cum), X = scale(0, rs.length, P.l, W - P.r);
+  const Y = scale(lo, hi, top - 8, P.t), Yd = scale(Math.min(...dd, -0.01), 0, H - P.b, top + 8), pts = [[0, 0], ...cum.map((v, i) => [i + 1, v])];
+  let g = grid(P, W, Y, [lo, 0, hi].filter((v, i, a) => a.indexOf(v) === i), (v) => signed(v, 1) + " R");
+  g += `<path d="M${pts.map(([i, v]) => X(i).toFixed(1) + "," + Y(v).toFixed(1)).join("L")}" fill="none" stroke="var(--orange)" stroke-width="2"/>`;
+  g += `<path d="M${X(0)},${Yd(0)}${dd.map((v, i) => "L" + X(i + 1).toFixed(1) + "," + Yd(v).toFixed(1)).join("")}L${X(rs.length)},${Yd(0)}Z" fill="rgba(239,83,80,.25)" stroke="var(--red)" stroke-width="1"/>`;
+  g += `<text x="${P.l - 8}" y="${Yd(Math.min(...dd)) + 4}" text-anchor="end" font-size="11" fill="var(--mist)">${signed(Math.min(...dd), 1)} R</text>
+        <text x="${W - P.r + 6}" y="${Y(cum[cum.length - 1]) + 4}" font-size="11.5" font-weight="700" fill="var(--white)">${signed(cum[cum.length - 1], 2)} R</text>
+        <text x="${P.l}" y="${H - 6}" font-size="11" fill="var(--moss)">trade 1</text><text x="${W - P.r}" y="${H - 6}" text-anchor="end" font-size="11" fill="var(--moss)">trade ${rs.length}</text>`;
+  svg.innerHTML = g;
+}
+function histChart(rs) {
+  const H = 220, [svg, W] = frame("q-hist", H), P = { l: 40, r: 14, t: 10, b: 28 };
+  if (!rs.length) return blank(svg, W, H, "Nog geen gesloten trades");
+  const w = 0.25, lo = Math.floor(Math.min(...rs, -1) / w) * w, hi = Math.ceil(Math.max(...rs, 1) / w) * w, N = Math.round((hi - lo) / w), bins = new Array(N).fill(0);
+  for (const r of rs) bins[Math.min(N - 1, Math.floor((r - lo) / w))]++;
+  const X = scale(lo, hi, P.l, W - P.r), Y = scale(0, Math.max(...bins) * 1.1, H - P.b, P.t), mean = rs.reduce((a, b) => a + b, 0) / rs.length;
+  let g = bins.map((b, k) => `<rect x="${X(lo + k * w) + 1}" y="${Y(b)}" width="${Math.max(1, X(lo + w) - X(lo) - 2)}" height="${H - P.b - Y(b)}" rx="2" fill="${lo + (k + 0.5) * w >= 0 ? "var(--mint)" : "var(--orange)"}" opacity=".85"/>`).join("");
+  g += `<line x1="${X(0)}" x2="${X(0)}" y1="${P.t}" y2="${H - P.b}" stroke="var(--forest-500)" stroke-width="1.5"/>
+        <line x1="${X(mean)}" x2="${X(mean)}" y1="${P.t}" y2="${H - P.b}" stroke="var(--white)" stroke-dasharray="4 3"/>
+        <text x="${X(mean) + 6}" y="${P.t + 12}" font-size="11" fill="var(--white)">gem. ${signed(mean, 2)} R</text>
+        <text x="${P.l}" y="${H - 8}" font-size="11" fill="var(--moss)">${signed(lo, 1)} R</text><text x="${W - P.r}" y="${H - 8}" text-anchor="end" font-size="11" fill="var(--moss)">${signed(hi, 1)} R</text>`;
+  svg.innerHTML = g;
+}
+function mcChart(b) {
+  const H = 220, [svg, W] = frame("q-mc", H), P = { l: 56, r: 70, t: 10, b: 24 };
+  if (!b.length) return blank(svg, W, H, "Minstens 5 gesloten trades nodig");
+  const lo = Math.min(0, ...b.map(x => x[0])), hi = Math.max(0, ...b.map(x => x[2])), X = scale(0, b.length, P.l, W - P.r), Y = scale(lo, hi, H - P.b, P.t);
+  const up = b.map((x, i) => X(i + 1).toFixed(1) + "," + Y(x[2]).toFixed(1)), dn = b.map((x, i) => X(i + 1).toFixed(1) + "," + Y(x[0]).toFixed(1)).reverse();
+  let g = grid(P, W, Y, [lo, 0, hi].filter((v, i, a) => a.indexOf(v) === i), (v) => signed(v, 1) + " R");
+  g += `<path d="M${X(0)},${Y(0)}L${up.join("L")}L${dn.join("L")}Z" fill="rgba(255,140,50,.18)"/>
+        <path d="M${X(0)},${Y(0)}L${b.map((x, i) => X(i + 1).toFixed(1) + "," + Y(x[1]).toFixed(1)).join("L")}" fill="none" stroke="var(--orange)" stroke-width="2"/>`;
+  const L = b[b.length - 1];
+  g += [["95 %", L[2]], ["midden", L[1]], ["5 %", L[0]]].map(([t, v]) => `<text x="${W - P.r + 6}" y="${Y(v) + 4}" font-size="11" fill="var(--mist)">${t} ${signed(v, 1)}</text>`).join("");
+  g += `<text x="${P.l}" y="${H - 6}" font-size="11" fill="var(--moss)">nu</text><text x="${W - P.r}" y="${H - 6}" text-anchor="end" font-size="11" fill="var(--moss)">+${b.length} trades</text>`;
+  svg.innerHTML = g;
 }
 
 let TAB = "desk";
 function showTab(t) {
   TAB = t;
-  for (const [id, tab] of [["desk", "t-desk"], ["prog", "t-prog"]]) {
+  for (const [id, tab] of [["desk", "t-desk"], ["mkt", "t-mkt"], ["qnt", "t-qnt"], ["prog", "t-prog"]]) {
     $(id).hidden = id !== t; $(tab).setAttribute("aria-selected", String(id === t));
   }
   try { localStorage.setItem("kolibri_tab", t); } catch (e) {}
-  if (t === "prog") refreshProgress(); else refresh();
+  if (t === "prog" || t === "qnt") refreshProgress(); else if (t === "mkt") refreshMarket(); else refresh();
+  if (t !== "desk") refreshHeader();
 }
-$("t-desk").onclick = () => showTab("desk");
-$("t-prog").onclick = () => showTab("prog");
+for (const t of ["desk", "mkt", "qnt", "prog"]) $("t-" + t).onclick = () => showTab(t);
 
 async function refresh() {
   if (!$("tok").value) { $("msg").textContent = "Vul de toegangscode (DASHBOARD_TOKEN) in om de gegevens te zien."; return; }
@@ -629,9 +1056,10 @@ async function refresh() {
   } catch (e) { $("msg").textContent = "Desk niet bereikbaar — draait het proces nog?"; }
 }
 let saved = "desk"; try { saved = localStorage.getItem("kolibri_tab") || "desk"; } catch (e) {}
-showTab(saved === "prog" ? "prog" : "desk");
+showTab(["mkt", "qnt", "prog"].includes(saved) ? saved : "desk");
 let tick = 0;  // desk every 2 s; the progress view changes slowly: every 10 s
-setInterval(() => { tick++; if (TAB === "desk") refresh(); else if (tick % 5 === 0) refreshProgress(); }, 2000);
+setInterval(() => { tick++; if (TAB === "desk") refresh(); else if (TAB === "mkt") refreshMarket(); else if (tick % 5 === 0) refreshProgress();
+  if (TAB !== "desk" && tick % 5 === 1) refreshHeader(); }, 2000);
 </script>
 </body>
 </html>

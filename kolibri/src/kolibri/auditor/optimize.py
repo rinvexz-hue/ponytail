@@ -40,6 +40,7 @@ GRID: dict[str, list[Any]] = {
 MIN_CALIB_TRADES = 30  # fewer trades for a setup: keep the configured prior
 SHRINK_TRADES = 20  # calibration pseudo-trades at 50 %: small samples stay near the prior
 MARGIN_R = 0.05  # the winner must beat the current config by this much (robust score, in R)
+EMBARGO_MS = 1440 * 60_000  # one day between the data a choice was made on and the data that judges it
 
 _BARS: dict[str, list[Bar]] = {}
 
@@ -121,7 +122,7 @@ def optimize(cfg: Config, bars: dict[str, list[Bar]], folds: int = 4, holdout_fr
 
     def holdout_exp(c: Config) -> tuple[float, int]:
         _init(_slice(bars, split - warm, t1))
-        tr = [t for t in _run(c)[0] if t.opened_ts >= split]
+        tr = [t for t in _run(c)[0] if t.opened_ts >= split + EMBARGO_MS]  # gap between learn and test
         return (float(summarize(tr)["expectancy_r"]) if tr else 0.0), len(tr)
 
     best_cfg = cfgs[best]

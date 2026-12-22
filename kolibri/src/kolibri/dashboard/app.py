@@ -44,6 +44,11 @@ def create_app(rt: Any, cfg: Config | None = None) -> FastAPI:
         snap: dict[str, Any] = desk().snapshot()
         return snap
 
+    @app.get("/api/market", dependencies=[Depends(auth)])
+    async def market() -> dict[str, Any]:
+        view: dict[str, Any] = desk().market()
+        return view
+
     @app.get("/api/progress", dependencies=[Depends(auth)])
     async def progress() -> dict[str, Any]:
         return build_progress(config) | {"desk_running": rt is not None}

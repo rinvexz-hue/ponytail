@@ -177,6 +177,8 @@ class GraduationCfg(_Frozen):
     canary_min_paper_trades: int = 10  # stage 1 (canary): OOS proof + paper is not negative
     paper_min_trades: int = 30  # stage 2 (live): paper must also meet the OOS quality bars
     canary_min_live_trades: int = 10  # stage 2 also needs this many clean canary trades
+    min_t_score: Decimal = Decimal("3.0")  # OOS mean R must be this many standard errors above 0
+    ideas_tested: int = 100  # every setup / parameter set ever tried: more ideas = higher luck bar
 
 
 class VenueCfg(_Frozen):

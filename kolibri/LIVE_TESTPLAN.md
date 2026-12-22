@@ -88,6 +88,8 @@ Na ≥ 14 dagen en ≥ 10 paper trades:
 kolibri graduate --days 120      # leest automatisch het paper-journaal
 ```
 **Ga verder als:** de uitkomst `CANARY ONLY` of `GRADUATED` is (`data/graduation_report.md`).
+Kijk ook op de dashboard-tab **Kwant**: de casino-checklist laat per regel zien wat er nog ontbreekt
+(verwachte winst na kosten, genoeg trades, t-score tegen geluk, inzet onder halve Kelly).
 **Stop als:** `DO NOT GO LIVE`: kijk in het rapport welke checks falen.
 
 ---

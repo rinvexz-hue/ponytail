@@ -67,6 +67,17 @@ graduation pipeline exists precisely because they may not survive costs.
 - The webhook is the only internet-facing part. It relies on Caddy's IP allowlist + TLS + the
   shared secret; if TradingView changes its IPs, alerts are refused (404) until the Caddyfile is updated.
 
+## Casino maths / dashboard
+- The t-score bar (3.0) and the 1-day gap are standard choices, not optimal ones. `ideas_tested`
+  (150) is an honest estimate of everything tried, including the setup rebuilds; raise it when more
+  variants are tried, or the luck bar is too low.
+- At Kraken fees trades are few: reaching t ≥ 3 can take years of paper/live trades even with a real
+  edge (the guide's own example needs ~2 500 trades). That is the honest price of proof, not a bug.
+- "Unseen data" means after the AI design cutoff (July 2026): the setups were designed with an AI
+  whose training data ends mid-2026, so older history can only count as practice.
+- The spread line on the Markt tab only holds samples since the tab was opened; candles, book and
+  tape come from the running desk (the Markt tab is empty without `kolibri run`).
+
 ## Operations
 - One process, one lock: a slow REST call delays tick handling. Fine at this scale.
 - SQLite writes happen on the event loop (tiny, WAL). Journal grows forever; rotate yearly.

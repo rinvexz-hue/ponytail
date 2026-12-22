@@ -55,6 +55,13 @@ def test_build_progress_and_standalone_dashboard(cfg: Config, tmp_path: Path,
     assert client.get("/api/progress", headers=ok).json()["direction"]["level"] == "good"
     assert client.get("/api/state", headers=ok).status_code == 409  # no desk running
     assert client.post("/api/kill", headers=ok).status_code == 409
+    assert client.get("/api/market", headers=ok).status_code == 409  # market data needs the running desk
+    assert client.get("/api/market").status_code == 401
+    q = p["quant"]  # the casino view of the same 16 paper trades
+    assert q["n"] == 16 and q["win_rate"] == 0.5 and q["ev_r"] == pytest.approx(0.1)
+    assert q["breakeven"] == pytest.approx(0.2 / 0.6) and len(q["monte_carlo"]) == 100
+    assert len(q["checklist"]) == 8 and q["checklist"][0]["pass"]  # EV > 0
+    assert not q["checklist"][2]["pass"]  # 16 trades cannot rule out luck (t-score bar)
 
 
 def test_drift_flags_live_worse_than_backtest() -> None:
@@ -64,5 +71,9 @@ def test_drift_flags_live_worse_than_backtest() -> None:
     for i in range(40):
         j.emit("trade", T0 + i, "BTCEUR", trade={"r": "-0.2" if i % 2 else "0.1"})
     flags = drift(j, {"expectancy_r": 0.3, "win_rate": 0.7})
-    assert len(flags) == 2 and "backtest" in flags[0]
+    assert len(flags) == 3 and "backtest" in flags[0] and "gehalveerd" in flags[1]
+    j2 = Journal()  # a small live edge: inside the 0.15R band, but less than half of the backtest
+    for i in range(40):
+        j2.emit("trade", T0 + i, "BTCEUR", trade={"r": "0.15" if i % 2 else "-0.05"})
+    assert [f[:16] for f in drift(j2, {"expectancy_r": 0.12, "win_rate": 0.5})] == ["edge gehalveerd:"]
     assert drift(j, {"expectancy_r": -0.5, "win_rate": 0.4}) == []

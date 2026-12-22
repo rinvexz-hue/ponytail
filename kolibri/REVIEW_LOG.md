@@ -125,3 +125,20 @@ full suite green. Risk + execution coverage is enforced ≥ 85 % in CI.
 Synthetic 30-day backtest, `E_gm` raw (random-walk data, no edge by construction): 75 trades,
 −1.31R per trade, fees 3.4× gross. That is the cost floor any real edge must beat.
 
+## Casino-maths review (trading guide + market panels)
+
+| # | Area | Issue | Fix | Covered by |
+|---|---|---|---|---|
+| 65 | Risk | the correlation control was inert: long-only allows 2 positions, 2 × 0.25 % × 1.5 = 0.75 % never reaches the 1 % heat cap, so two coins at ρ 0.9 risked 0.5 % on what is really one bet | same-direction legs may risk r × their effective number of bets n / (1 + (n−1)ρ); unknown correlation counts as 1 (fail closed) | `test_coins_that_move_together_are_sized_as_one_bet` |
+| 66 | Graduation | no test against luck: 300 OOS trades with a small positive mean passed | `oos.t_score` ≥ max(3.0, expected best t of `ideas_tested` zero-edge ideas) | `test_graduation_casino_checks_on_the_guides_own_trade` (the guide's own +$7.50 trade has t = 1.9 at 1 000 trades: not enough) |
+| 67 | Graduation | an edge that only survives at full backtest strength was accepted | `oos.edge_after_haircut_r`: half the gross edge minus full costs > 0; `oos.half_kelly_pct` ≥ risk per trade (live stage) | same test |
+| 68 | Backtest | optimizer holdout and walk-forward refits started right where the fit data ended | 1-day embargo between learn and test | code |
+| 69 | Monitoring | drift only flagged live expectancy 0.15R below backtest | also flags a live edge below half the backtest | `test_drift_flags_live_worse_than_backtest` |
+| 70 | UI | progress-tab steps overflowed a phone by 57 px on long check texts; header chips stayed "—" outside the desk tab | `min-width: 0` + wrapping; header chips refreshed on every tab | headless Chromium 390 px: no horizontal scroll on all four tabs, no console errors |
+| 71 | UI | derivatives / on-chain panels from other desks would show data that is not ours (Kraken spot has none of it) | deliberately absent, explained on the Markt tab | — |
+
+Every formula is checked against the guide's worked numbers: EV +7.50, break-even 42 %, win-rate band
+31–59 % at 50 trades, 1 057 trades to clear break-even, 50.4 % still down after 10 trades, Kelly 5.2 %
+(1.7 % at a 2-point lower win rate), 43 % / 85 % chance of a 10 / 8 loss streak in 500, effective bets
+2.27 / 1.47 / 1.09, best luck t 1.5 / 2.5 / 3.2 / 3.9 for 10 … 10 000 ideas.
+

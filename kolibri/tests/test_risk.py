@@ -84,6 +84,18 @@ def test_position_limits_and_correlation(cfg: Config) -> None:
     assert r.heat(legs, {"ETHEUR": 0.5, "SOLEUR": 0.5}) == D("20")
 
 
+def test_coins_that_move_together_are_sized_as_one_bet() -> None:
+    r = officer()  # 0.25 % of 10 000 = 25 risk per trade
+    eth = [pos("ETHEUR", qty="25")]  # already risks 25
+    budget = {0.9: 25 * 2 / 1.9 - 25, 0.3: 25 * 2 / 1.3 - 25}  # r x effective bets - risk in use
+    for rho, left in budget.items():
+        res = r.review(intent(sym="BTCEUR", entry="100", stop="98"), eth, {"ETHEUR": rho, "BTCEUR": 1.0}, {}, T0)
+        assert isinstance(res, Approval) and res.risk_amount <= D(repr(left)) + D("0.01"), rho
+    assert float(res.risk_amount) > 13  # at rho 0.3 a real second bet still fits
+    res = r.review(intent(sym="BTCEUR", entry="100", stop="98"), eth, {}, {}, T0)  # correlation unknown
+    assert isinstance(res, Rejection) and res.gate == "8_risk_correlated"  # fail closed: same bet
+
+
 def test_trades_per_day_cap() -> None:
     r = officer()
     for _ in range(CFG.risk.max_trades_per_day):

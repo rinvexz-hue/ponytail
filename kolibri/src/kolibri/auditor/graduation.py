@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import math
+import statistics
 import time
 from decimal import Decimal
 from itertools import product
 from pathlib import Path
 from typing import Any
 
+from kolibri.auditor import edge
 from kolibri.backtest.engine import run
 from kolibri.backtest.metrics import monte_carlo_dd, summarize
 from kolibri.core.config import Config, get_path, with_overrides
@@ -75,7 +77,7 @@ def walk_forward(cfg: Config, bars: dict[str, list[Bar]], optimize: bool = False
             best = -math.inf
             for f1, f2 in product((0.8, 1.0, 1.2), repeat=2):
                 ov = {p1: _perturb(get_path(cfg, p1), f1), p2: _perturb(get_path(cfg, p2), f2)}
-                res = run(with_overrides(cfg, ov), _slice(bars, ws - seg - warm, ws))
+                res = run(with_overrides(cfg, ov), _slice(bars, ws - seg - warm, ws - DAY_MS))  # 1-day gap
                 score = res.stats["expectancy_r"] if res.stats["trades"] >= 20 else -math.inf
                 if score > best:
                     best, wcfg, chosen = score, with_overrides(cfg, ov), ov
@@ -131,6 +133,7 @@ def build_report(cfg: Config, bars: dict[str, list[Bar]], paper_journal: str | P
 
     for c in checks:
         c["stage"] = "canary"  # out-of-sample proof gates even the tiny-order canary stage
+    checks += _edge_checks(trades, cfg)  # sets its own stages (Kelly sizing gates only the live stage)
     g = cfg.graduation
 
     def curve_of(ts_: list[ClosedTrade]) -> list[tuple[int, Decimal]]:
@@ -175,6 +178,29 @@ def build_report(cfg: Config, bars: dict[str, list[Bar]], paper_journal: str | P
         "paper_trades": len(pt),
         "canary_trades": len(lt),
     }
+
+
+def _edge_checks(trades: list[ClosedTrade], cfg: Config) -> list[dict[str, Any]]:
+    """Casino checks on the OOS trades: beat luck (t-score), survive a halved edge, size below Kelly."""
+    g = cfg.graduation
+    rs = [float(t.r) for t in trades]
+    costs = [float(t.fees * t.r / t.pnl) for t in trades if t.pnl and t.r]  # fees in R
+    net = statistics.mean(rs) if rs else 0.0
+    cost = statistics.mean(costs) if costs else 0.0
+    wins, losses = [r for r in rs if r > 0], [-r for r in rs if r < 0]
+    half_kelly = 0.0
+    if wins and losses:  # win rate 2 points lower than measured, then halved (the guide's sizing rule)
+        p = len(wins) / len(rs) - 0.02
+        half_kelly = max(0.0, edge.kelly(p, statistics.mean(wins) / statistics.mean(losses))) / 2 * 100
+    out = [
+        _check("oos.t_score", edge.t_score(rs), ">=", round(edge.required_t(g.ideas_tested, float(g.min_t_score)), 2)),
+        # assume the live edge is half the backtest: half the gross edge minus the full costs must stay > 0
+        _check("oos.edge_after_haircut_r", (net - cost) / 2 if rs else -1.0, ">", 0.0),
+    ]
+    for c in out:
+        c["stage"] = "canary"
+    out.append(_check("oos.half_kelly_pct", half_kelly, ">=", float(cfg.risk.risk_per_trade_pct)) | {"stage": "live"})
+    return out
 
 
 def _nonneg(name: str, trades: list[ClosedTrade], st: dict[str, Any]) -> dict[str, Any]:
