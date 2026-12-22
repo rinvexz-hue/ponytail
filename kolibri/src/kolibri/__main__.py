@@ -6,6 +6,8 @@
   kolibri backtest [--days N | --synthetic N]
   kolibri optimize --days 120 [--apply]   # robust parameter search + win-rate calibration (holdout-checked)
   kolibri graduate --days 120      # OOS + paper (+ canary) evidence -> stage: none / canary / live
+  kolibri research --days 120      # phase 2 in one go: download + backtest per setup + GOD MODE raw +
+                                   #   optimize + graduate + casino checklist -> data/research_report.md
   kolibri preflight                # checklist: where am I on the way to live, what is the next step
   kolibri dashboard                # progress dashboard only (no trading): http://127.0.0.1:8080
   kolibri rearm                    # clear a manual halt (after you know why it tripped)
@@ -44,7 +46,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("run")
     d = sub.add_parser("download")
     d.add_argument("--days", type=int, default=120)
-    for name in ("backtest", "graduate", "optimize"):
+    for name in ("backtest", "graduate", "optimize", "research"):
         b = sub.add_parser(name)
         b.add_argument("--days", type=int)
         b.add_argument("--synthetic", type=int, help="use N days of synthetic data (demo only, no edge)")
@@ -54,6 +56,9 @@ def main(argv: list[str] | None = None) -> None:
             b.add_argument("--optimize", action="store_true")
         if name == "optimize":
             b.add_argument("--apply", action="store_true", help="write accepted values to config/local.yaml")
+        if name == "research":
+            b.add_argument("--skip-download", action="store_true", help="use the bars already in data/history")
+            b.add_argument("--skip-optimize", action="store_true", help="faster: no parameter search")
     sub.add_parser("preflight")
     sub.add_parser("dashboard")
     sub.add_parser("rearm")
@@ -114,6 +119,20 @@ def main(argv: list[str] | None = None) -> None:
         print(Path("data/optimize_report.md").read_text())
         if a.apply and rep["overrides"]:
             print(f"written: {apply_overrides(rep['overrides'])}  -> now re-run: kolibri graduate")
+    elif a.cmd == "research":
+        from kolibri.auditor.research import research
+
+        days = a.synthetic or a.days or 120
+        if not (a.synthetic or a.skip_download):
+            from kolibri.backtest.data import download
+
+            end = int(time.time() * 1000)
+            end -= end % MINUTE_MS
+            for s in cfg.symbols:  # resumable: only the missing part is fetched
+                print(f"{s}: {download(cfg, s, end - days * DAY_MS, end)} bars")
+        r = research(cfg, _bars(days, a.synthetic), days, a.skip_optimize)
+        print(Path("data/research_report.md").read_text())
+        print(f"VERDICT: {r['verdict'].upper()}")
     elif a.cmd == "preflight":
         from kolibri.auditor.preflight import checklist, render
 

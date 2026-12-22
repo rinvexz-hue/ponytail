@@ -55,6 +55,12 @@ Draai dit in `tmux`/`screen`, het duurt uren (Kraken beperkt het aantal verzoeke
 
 ## Fase 2 — Backtest en optimalisatie (dag 1, ± 30 min)
 
+Alles in één keer (download, backtest per setup, GOD MODE-regels kaal, optimizer, graduatie en de
+casino-checklist), met één oordeel STOP / DOOR NAAR PAPER aan het eind:
+```bash
+kolibri research --days 120      # rapport: data/research_report.md
+```
+Of stap voor stap:
 ```bash
 kolibri backtest --days 120      # netto resultaat na fees, per setup en per munt
 kolibri optimize --days 120      # robuuste zoektocht + winkans-kalibratie; leest data/optimize_report.md

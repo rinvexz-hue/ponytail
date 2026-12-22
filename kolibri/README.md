@@ -52,6 +52,7 @@ pip install -e ".[dev]"
 pytest -q                              # 80+ tests: indicators vs `ta`, lookahead, chaos, parity, risk properties
 kolibri preflight                      # where am I on the road to live, and what is the next step?
 kolibri download --days 120            # Kraken trades -> 1m bars (hours: public rate limit; resumable)
+kolibri research --days 120            # phase 2 in one go -> data/research_report.md (go / stop)
 kolibri backtest --days 120
 kolibri optimize --days 120 [--apply]  # holdout-checked robust search + win-rate calibration
 kolibri graduate --days 120            # stage: none / canary (orders capped at 25 EUR) / live

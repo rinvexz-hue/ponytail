@@ -65,6 +65,8 @@ def checklist(cfg: Config) -> list[tuple[str, list[Item]]]:
              "kolibri download --days 120"),
     ]))
 
+    rr = Path("data/research_report.json")
+    research = json.loads(rr.read_text()) if rr.exists() else {}
     v = cfg.venue_cfg
     entry_tier = (v.maker_fee, v.taker_fee) == (Decimal("0.004"), Decimal("0.008"))
     sections.append(("2. Instellingen", [
@@ -74,6 +76,10 @@ def checklist(cfg: Config) -> list[tuple[str, list[Item]]]:
              "zet je echte niveau in config/local.yaml of config/symbols.yaml; controleer met kolibri check-live"),
         Item(Path("data/optimize_report.json").exists() or None, "optimalisatie gedraaid (data/optimize_report.md)",
              "kolibri optimize --days 120   (daarna eventueel --apply)"),
+        # the phase-2 stop rule: a STOP verdict blocks the road to live until the strategy or the fees change
+        Item(research.get("verdict") in ("paper", "go") if research else None,
+             f"research-oordeel: {research.get('verdict_text', '')[:140]}" if research
+             else "research nog niet gedraaid (data/research_report.md)", "kolibri research --days 120"),
     ]))
 
     n_paper, paper_days = _journal_trades(paper_db)
