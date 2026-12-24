@@ -9,7 +9,7 @@
 // anything incomplete, and callers treat null as "no".
 
 import { RULES } from '../tuning'
-import { clamp, sleep } from './math'
+import { sleep } from './math'
 import { HOUR } from '../strategy'
 import type { Bar } from '../strategy'
 
@@ -35,10 +35,7 @@ class HttpError extends Error {
 
 async function getJson(host: keyof typeof HOSTS, path: string): Promise<any> {
   const get = (base: string) => fetch(base + path, { signal: AbortSignal.timeout(20_000) })
-  const res = await get(HOSTS[host]).catch(() => {
-    if (host === 'gecko') slowDown() // a browser can't tell a refused call from a broken one
-    return get(`/x/${host}`)
-  })
+  const res = await get(HOSTS[host]).catch(() => get(`/x/${host}`))
   if (!res.ok) throw new HttpError(host, res.status)
   return res.json().catch(() => {
     throw new Error(`${host}: unreadable answer`)
@@ -47,27 +44,46 @@ async function getJson(host: keyof typeof HOSTS, path: string): Promise<any> {
 
 // ---------- GeckoTerminal ----------
 
-// Every call queues here. The documented limit is 30 calls a minute, but other
-// pages of theirs say 10: start near the first, slow down when refused.
-const GECKO_MAX_GAP_MS = 13_000
-const GECKO_BACKOFF_MS = 60_000
-let geckoGap = 2_200
-const slowDown = () => (geckoGap = clamp(geckoGap * 2, 6_500, GECKO_MAX_GAP_MS))
+// Keyless access lets about 5 calls through per rolling minute and then refuses
+// everything for up to a minute, whatever the documentation says. So 5 calls go
+// out at once and the rest wait their turn. The call times are stored, because
+// the limit keeps counting when the page is reloaded.
+const GECKO_CALLS = 5
+const GECKO_WINDOW_MS = 63_000
+const GECKO_TRIES = 3
+const GECKO_KEY = 'packhunt:gecko-calls'
 let geckoQueue: Promise<unknown> = Promise.resolve()
-let geckoLastCall = 0
+let geckoCalls: number[] = loadCalls()
+
+function loadCalls(): number[] {
+  try {
+    const t = JSON.parse(localStorage.getItem(GECKO_KEY) ?? '[]')
+    return Array.isArray(t) ? t.filter((x) => Number.isFinite(x) && x <= Date.now()) : []
+  } catch {
+    return []
+  }
+}
+
+async function geckoTurn() {
+  if (geckoCalls.length >= GECKO_CALLS) await sleep(geckoCalls[geckoCalls.length - GECKO_CALLS] + GECKO_WINDOW_MS - Date.now())
+  geckoCalls = [...geckoCalls, Date.now()].slice(-GECKO_CALLS)
+  try {
+    localStorage.setItem(GECKO_KEY, JSON.stringify(geckoCalls))
+  } catch {
+    // storage off: only a reload can then run into the limit
+  }
+}
 
 function gecko(path: string): Promise<any> {
   const run = geckoQueue.then(async () => {
-    await sleep(geckoLastCall + geckoGap - Date.now())
-    geckoLastCall = Date.now()
-    try {
-      return await getJson('gecko', `/api/v2/networks/solana${path}`)
-    } catch (e) {
-      if (!(e instanceof HttpError && e.status === 429)) throw e
-      slowDown()
-      await sleep(GECKO_BACKOFF_MS)
-      geckoLastCall = Date.now()
-      return getJson('gecko', `/api/v2/networks/solana${path}`)
+    for (let attempt = 1; ; attempt++) {
+      await geckoTurn()
+      try {
+        return await getJson('gecko', `/api/v2/networks/solana${path}`)
+      } catch (e) {
+        if (!(e instanceof HttpError && e.status === 429) || attempt === GECKO_TRIES) throw e
+        await sleep(GECKO_WINDOW_MS)
+      }
     }
   })
   geckoQueue = run.catch(() => undefined)
@@ -117,14 +133,16 @@ const MAX_PAGES = 10
 // Highest 24h volume first, stopping once a page falls under the volume rule.
 // Each page is handed over as it arrives; the next one waits until onPage is
 // done with it.
-export async function fetchPumpPools(onPage: (soFar: Pool[]) => Promise<void>): Promise<Pool[]> {
+export async function fetchPumpPools(onPage: (soFar: Pool[]) => Promise<void>): Promise<{ pools: Pool[]; problem?: string }> {
   const byMint = new Map<string, Pool>()
+  let problem: string | undefined
   for (let page = 1; page <= MAX_PAGES; page++) {
     let json: any
     try {
       json = await gecko(`/dexes/pumpswap/pools?page=${page}&sort=h24_volume_usd_desc`)
     } catch (e) {
       if (page === 1) throw e
+      problem = e instanceof Error ? e.message : 'no answer'
       break // a partial list still beats none
     }
     for (const p of parsePools(json)) {
@@ -135,7 +153,7 @@ export async function fetchPumpPools(onPage: (soFar: Pool[]) => Promise<void>): 
     const rows: any[] = Array.isArray(json?.data) ? json.data : []
     if (rows.length === 0 || num(rows[rows.length - 1]?.attributes?.volume_usd?.h24) < RULES.minVolume24hUsd) break
   }
-  return [...byMint.values()]
+  return { pools: [...byMint.values()], problem }
 }
 
 // Closed candles only, oldest first.

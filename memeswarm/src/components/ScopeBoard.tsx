@@ -53,7 +53,7 @@ export function ScopeBoard() {
           </span>
         </span>
         {scan.progress && (
-          <span className="shrink-0 text-amber-soft" title="The free data source limits calls: a coin takes 2 seconds, or up to 13 when it is busy.">
+          <span className="shrink-0 text-amber-soft" title="The free data source allows about 5 calls a minute, so later coins wait their turn.">
             reading candles {scan.progress.done}/{scan.progress.total}
           </span>
         )}
@@ -160,6 +160,7 @@ function CoinCard({ c }: { c: ScopeCoin }) {
   const glow = c.held ? '0 0 22px -6px rgba(245,158,11,0.6)' : full ? '0 0 22px -6px rgba(34,197,94,0.65)' : '0 0 0 0 rgba(0,0,0,0)'
   const { Icon, text, color } = CONTRACT[c.contract]
   const s = c.signal
+  const none = c.candleProblem ? '—' : 'reading…'
   return (
     <motion.article
       layout
@@ -195,17 +196,18 @@ function CoinCard({ c }: { c: ScopeCoin }) {
       </div>
 
       <dl className="space-y-0.5 text-[10px]">
-        <Row label="under 7d high" ok={s?.pullbackOk} value={s ? `${s.pullbackPct.toFixed(0)}%` : 'reading…'} />
-        <Row label="breakout" ok={s?.breakoutOk} value={s ? (s.breakoutOk ? 'yes' : `${Math.abs(s.toBreakoutPct).toFixed(1)}% short`) : 'reading…'} />
-        <Row label="volume" ok={s?.volumeOk} value={s ? `${s.volumeX.toFixed(1)}x usual` : 'reading…'} />
+        <Row label="under 7d high" ok={s?.pullbackOk} value={s ? `${s.pullbackPct.toFixed(0)}%` : none} />
+        <Row label="breakout" ok={s?.breakoutOk} value={s ? (s.breakoutOk ? 'yes' : `${Math.abs(s.toBreakoutPct).toFixed(1)}% short`) : none} />
+        <Row label="volume" ok={s?.volumeOk} value={s ? `${s.volumeX.toFixed(1)}x usual` : none} />
         <div className="flex justify-between gap-2">
           <dt className="text-slate-500">contract</dt>
           <dd className={`flex min-w-0 items-center gap-1 ${color}`} title={c.contractProblems.join(', ') || undefined}>
             <Icon size={11} className="shrink-0" aria-hidden />
-            <span className="truncate">{c.contractProblems[0] ?? text}</span>
+            <span className="truncate">{c.contractProblems[0] ?? (s && !s.pullbackOk && c.contract === 'pending' ? 'not needed yet' : text)}</span>
           </dd>
         </div>
       </dl>
+      {!s && c.candleProblem && <p className="mt-2 text-[9px] text-amber-soft">{c.candleProblem}</p>}
       {c.held && <div className="mt-2 text-[9px] font-bold tracking-wider text-amber-soft">IN THE BOOK</div>}
     </motion.article>
   )

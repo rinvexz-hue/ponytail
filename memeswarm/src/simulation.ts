@@ -55,7 +55,7 @@ const CLOSE_GRACE_MS = 60_000 // let the last candle settle before reading it
 const LIST_LEAD_MS = 3 * 60_000 // the pool list takes up to 10 calls: read it before the close
 const RETRY_MS = 60_000
 const LATE_CANDLE_MS = 30_000 // wait before looking again for a candle that isn't published yet
-const MAX_CANDLE_COINS = 40 // 40 calls at the slowest pace (13s) fit inside RULES.entryWindowMs
+const MAX_CANDLE_COINS = 40 // 40 calls at 5 a minute fit inside RULES.entryWindowMs
 const CONTRACT_TTL_MS = HOUR
 const ACTIVE_MS = 3500 // how long an agent shows as busy after doing something
 const CANDLE_COUNT = 24
@@ -68,6 +68,19 @@ interface Coin extends Pool {
   bars: Bar[]
   contract: { problems: string[] | null; at: number } // problems null: not read
   judgedHour: number // open time of the last closed hour this coin was judged on
+  failedAt: number // last time its candles couldn't be read, 0 when they could
+  candleProblem: string | null
+}
+
+const SCAN_KEY = 'packhunt:scan'
+
+function loadScan(): { pools: Pool[]; coins: Coin[] } | null {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SCAN_KEY) ?? 'null')
+    return s?.hour === hourStart(Date.now()) && Array.isArray(s.pools) && Array.isArray(s.coins) ? s : null
+  } catch {
+    return null
+  }
 }
 
 class SwarmEngine {
@@ -80,6 +93,7 @@ class SwarmEngine {
   private poolsSeen = 0
   private poolsOfAge = 0
   private candidates: Coin[] = []
+  private listed: Pool[] | null = null // the last complete pool list
   private coins = new Map<string, Coin>() // by mint; keeps candles between rounds
   private btc = new Map<number, number>()
   private ready = false
@@ -198,6 +212,13 @@ class SwarmEngine {
         }
         first = false
         this.scanProblem = undefined
+        // Coins whose candles were refused get another try, not another hour.
+        while (this.unread().length > 0 && Date.now() + RETRY_MS < this.nextCloseAt - LIST_LEAD_MS) {
+          await sleep(RETRY_MS)
+          await this.readRound().catch(() => undefined) // still refused: the card says why
+          if (this.notes.length === 0) this.lastDecision = this.whyNothing()
+        }
+        this.saveScan()
         await sleep(this.nextCloseAt - LIST_LEAD_MS - Date.now())
       } catch (e) {
         this.progress = null
@@ -212,7 +233,13 @@ class SwarmEngine {
     this.work('scout', 'SCANNING', 10 * 60_000)
     // Just opened: judge each page's coins before listing the next page.
     // Later rounds list ahead of the hourly close, so there is nothing to read yet.
-    const pools = await fetchPumpPools(async (soFar) => {
+    const saved = first ? loadScan() : null
+    if (saved) {
+      for (const c of saved.coins) this.coins.set(c.mint, c)
+      this.adopt(saved.pools)
+      return
+    }
+    const { pools, problem } = await fetchPumpPools(async (soFar) => {
       if (!first) return
       this.adopt(soFar)
       await this.readRound()
@@ -220,12 +247,29 @@ class SwarmEngine {
     })
     if (pools.length === 0) throw new Error('no pump.fun pools in the list')
     this.adopt(pools)
+    this.listed = problem ? null : pools
     for (const mint of this.coins.keys()) {
       if (!this.candidates.some((c) => c.mint === mint) && !this.positions.some((p) => p.mint === mint)) this.coins.delete(mint)
     }
     this.read('scout', (this.candidates.length / pools.length) * 100)
     this.work('scout', 'EXECUTING')
-    this.addLog('scout', 'SCAN', '—', `${pools.length} pump.fun pools listed, ${this.candidates.length} pass age, pool size and volume`)
+    this.addLog('scout', 'SCAN', '—', `${pools.length} pump.fun pools listed, ${this.candidates.length} pass age, pool size and volume${problem ? ` (list incomplete: ${problem})` : ''}`)
+  }
+
+  // A reload within the same hour picks up here instead of spending minutes of
+  // the rate limit on what was just read. Tab-only storage, so it can't crowd
+  // out the saved balance.
+  private saveScan() {
+    if (!this.listed) return
+    try {
+      sessionStorage.setItem(SCAN_KEY, JSON.stringify({ hour: hourStart(Date.now()), pools: this.listed, coins: [...this.coins.values()] }))
+    } catch {
+      // too big or storage off: a reload reads everything again
+    }
+  }
+
+  private unread() {
+    return this.candidates.filter((c) => c.failedAt > 0)
   }
 
   private adopt(pools: Pool[]) {
@@ -244,7 +288,10 @@ class SwarmEngine {
 
   private track(p: Pool): Coin {
     const known = this.coins.get(p.mint)
-    const coin: Coin = { ...p, bars: known?.address === p.address ? known.bars : [], contract: known?.contract ?? { problems: null, at: 0 }, judgedHour: known?.judgedHour ?? 0 }
+    const coin: Coin =
+      known?.address === p.address
+        ? { ...known, ...p }
+        : { ...p, bars: [], contract: { problems: null, at: 0 }, judgedHour: 0, failedAt: 0, candleProblem: null }
     this.coins.set(p.mint, coin)
     return coin
   }
@@ -261,10 +308,9 @@ class SwarmEngine {
     }
 
     // Coins in the book first: their exits matter more than new entries.
-    const queue = [...new Set([...this.positions.map((p) => this.heldCoin(p)), ...this.candidates])].filter((c) => c.judgedHour !== lastHour)
+    const queue = [...new Set([...this.positions.map((p) => this.heldCoin(p)), ...this.candidates])].filter((c) => c.judgedHour !== lastHour && Date.now() - c.failedAt >= RETRY_MS)
     if (this.notes.length === 0) this.lastDecision = 'judging each coin as its candles come in'
     const retried = new Set<Coin>()
-    const failed: Coin[] = []
     let read = 0
     let done = 0
     for (const coin of queue) {
@@ -283,14 +329,14 @@ class SwarmEngine {
           this.notes.push(note)
           this.lastDecision = this.notes.join(', ')
         }
-      } catch {
-        failed.push(coin) // keeps its old candles, which are too old to trade on
+      } catch (e) {
+        coin.failedAt = Date.now() // keeps its old candles, which are too old to trade on
+        coin.candleProblem = `${e instanceof Error ? e.message : 'no candles'}, trying again`
       }
       done += 1
       if (read === 0 && done >= 3) throw new Error('candles unavailable')
       this.work('scout', 'EXECUTING')
     }
-    for (const coin of failed) coin.judgedHour = lastHour // next try after the next close
     this.progress = null
   }
 
@@ -304,6 +350,8 @@ class SwarmEngine {
   private async readBars(coin: Coin) {
     const bars = await fetchBars(coin.address, coin.mint)
     coin.bars = bars.filter((b) => b.time + HOUR > coin.createdAt)
+    coin.failedAt = 0
+    coin.candleProblem = coin.bars.length > RULES.volumeBars ? null : `${coin.bars.length} hours of trading, needs ${RULES.volumeBars + 1}`
     this.applyClosedBars(coin)
   }
 
@@ -311,6 +359,7 @@ class SwarmEngine {
     const gate = riskGate(this.trades, this.equity, Date.now())
     if (gate.blocked) return `no entries: ${gate.blocked}`
     if (this.btcProblem()) return `no entries: ${this.btcProblem()}`
+    if (this.unread().length > 0) return `candles of ${this.unread().map((c) => c.symbol).join(', ')} were refused, trying again every minute`
     const best = this.buildScope().find((c) => !c.held)
     return best ? `no coin passed every check; closest was ${best.symbol} with ${best.passed} of 4` : 'no pump.fun coin passes age, pool size and volume'
   }
@@ -337,13 +386,14 @@ class SwarmEngine {
       if (checked.length > 0) this.read('risk', (checked.filter((c) => c.contract.problems!.length === 0).length / checked.length) * 100)
     }
 
-    if (!signalOk(signal) || coin.contract.problems?.length !== 0) return null
+    if (!signalOk(signal) || coin.contract.problems?.length) return null
     if (this.positions.some((p) => p.mint === coin.mint)) return null
 
     const skip = (reason: string) => {
       this.addLog('sniper', 'SKIP', coin.symbol, `signal, but ${reason}`)
       return `${coin.symbol} had a signal, but ${reason}`
     }
+    if (coin.contract.problems === null) return skip('RugCheck gave no answer about the contract')
     if (Date.now() - coin.bars[i].time - HOUR > RULES.entryWindowMs) return skip('it is older than 15 minutes')
     const gate = riskGate(this.trades, this.equity, Date.now())
     if (gate.blocked) return skip(gate.blocked)
@@ -518,6 +568,7 @@ class SwarmEngine {
           ageH: (Date.now() - c.createdAt) / HOUR,
           contract,
           contractProblems: problems ?? [],
+          candleProblem: c.candleProblem,
           signal: s && {
             pullbackPct: s.pullbackPct,
             pullbackOk: s.pullbackOk,

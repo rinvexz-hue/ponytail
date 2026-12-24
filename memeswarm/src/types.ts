@@ -119,6 +119,7 @@ export interface ScopeCoin {
   ageH: number
   contract: ContractState
   contractProblems: string[]
+  candleProblem: string | null // why there is no signal to show
   // From the last closed candle; null until candles are read
   signal: {
     pullbackPct: number
