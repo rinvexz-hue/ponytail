@@ -7,3 +7,4 @@ data/
 __pycache__/
 build/
 *.egg-info/
+docs/demo/kolibri-demo.html

@@ -62,6 +62,9 @@ kolibri run                            # paper; dashboard on http://127.0.0.1:80
 docker compose up -d --build           # same, as a long-lived service (VPS / home server)
 ```
 
+Just looking? `python docs/demo/build.py` writes `docs/demo/kolibri-demo.html`: the real dashboard page with
+invented data, as one file that opens without a server. Rebuild it after every dashboard change.
+
 ## How a trade happens
 
 ```
