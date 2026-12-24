@@ -5,14 +5,13 @@ import { useSwarmStore } from '../store'
 import { useSoundStore } from '../sounds'
 import { formatUptime } from '../lib/format'
 import { AGENT_IDS } from '../lib/agents'
-import type { MarketStatus, RiskSessionState } from '../types'
+import type { MarketStatus, RiskState } from '../types'
 
 export function Header() {
-  const cycle = useSwarmStore((s) => s.cycle)
   const sessionStart = useSwarmStore((s) => s.sessionStart)
   const marketStatus = useSwarmStore((s) => s.marketStatus)
   const marketStatusDetail = useSwarmStore((s) => s.marketStatusDetail)
-  const riskSession = useSwarmStore((s) => s.riskSession)
+  const risk = useSwarmStore((s) => s.risk)
   const soundEnabled = useSoundStore((s) => s.enabled)
   const toggleSound = useSoundStore((s) => s.toggle)
 
@@ -36,19 +35,17 @@ export function Header() {
             </span>
           </div>
           <p className="font-mono text-[11px] tracking-wide text-slate-500">
-            AUTONOMOUS TRADING FLOOR · {AGENT_IDS.length} ARMS / {AGENT_IDS.length} AGENTS
+            PUMP.FUN PAPER TRADING FLOOR · {AGENT_IDS.length} AGENTS
           </p>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 font-mono text-xs">
-        <Stat label="CYCLE" value={cycle.toLocaleString()} />
         <Stat label="UPTIME" value={formatUptime(now - sessionStart)} />
         <MarketStatusPill status={marketStatus} detail={marketStatusDetail} />
-        <RiskSessionPill riskSession={riskSession} />
-        <div className="flex items-center gap-1.5 rounded-full border border-profit/30 bg-profit/10 px-2.5 py-1">
-          <span className="h-1.5 w-1.5 animate-pulseDot rounded-full bg-profit shadow-[0_0_8px_2px_rgba(34,197,94,0.6)]" />
-          <span className="font-semibold text-profit">LIVE</span>
+        <RiskPill risk={risk} />
+        <div className="rounded-full border border-amber/30 bg-amber/10 px-2.5 py-1 font-semibold text-amber-soft" title="Prices are real, trades are simulated. No order is ever placed.">
+          PAPER ONLY
         </div>
         <button
           onClick={toggleSound}
@@ -74,7 +71,7 @@ function MarketStatusPill({ status, detail }: { status: MarketStatus; detail?: s
   return (
     <div
       className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${meta.bg} ${meta.border}`}
-      title={detail ?? 'Real, read-only prices from Kraken — no wallet, no execution.'}
+      title={detail ?? 'Real, read-only prices: GeckoTerminal and DexScreener, with contract checks by RugCheck.'}
     >
       <span
         className={`h-1.5 w-1.5 rounded-full ${meta.color} ${status === 'live' ? 'animate-pulseDot' : ''}`}
@@ -85,25 +82,14 @@ function MarketStatusPill({ status, detail }: { status: MarketStatus; detail?: s
   )
 }
 
-function RiskSessionPill({ riskSession }: { riskSession: RiskSessionState }) {
-  const tripped = riskSession.killSwitchActive
-  const atCeiling = riskSession.entriesUsed >= riskSession.entryLimit
-  const blocked = tripped || atCeiling
+function RiskPill({ risk }: { risk: RiskState }) {
+  const label = risk.blocked ? 'ENTRIES PAUSED' : `OPEN ${risk.open}/${risk.maxOpen}${risk.halfSize ? ' · HALF SIZE' : ''}`
   return (
     <div
-      className={
-        'flex items-center gap-1.5 rounded-full border px-2.5 py-1 ' +
-        (blocked ? 'border-loss/30 bg-loss/10' : 'border-void-border bg-void-raised')
-      }
-      title={
-        tripped
-          ? 'Kill-switch tripped — session drawdown limit hit, new entries paused until the session resets.'
-          : 'New entries this session vs. the hard per-session ceiling — caps how much a hot streak can over-concentrate.'
-      }
+      className={'rounded-full border px-2.5 py-1 font-semibold ' + (risk.blocked ? 'border-loss/30 bg-loss/10 text-loss' : 'border-void-border bg-void-raised text-slate-300')}
+      title={risk.blocked ?? 'Open trades against the maximum. Exits always go on, also when entries are paused.'}
     >
-      <span className={'font-semibold ' + (blocked ? 'text-loss' : 'text-slate-400')}>
-        {tripped ? 'KILL-SWITCH' : `TICKETS ${riskSession.entriesUsed}/${riskSession.entryLimit}`}
-      </span>
+      {label}
     </div>
   )
 }

@@ -2,13 +2,14 @@
   "name": "packhunt",
   "private": true,
   "version": "0.1.0",
-  "description": "PACKHUNT — autonomous multi-agent Kraken trading desk dashboard (simulated).",
+  "description": "PACKHUNT — paper trading dashboard for graduated pump.fun coins (simulated, real prices).",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "check": "npx tsx scripts/check-strategy.ts"
   },
   "dependencies": {
     "framer-motion": "^11.11.17",

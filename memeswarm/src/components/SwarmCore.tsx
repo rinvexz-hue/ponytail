@@ -31,8 +31,7 @@ function useIsMobile() {
 
 export function SwarmCore() {
   const agents = useSwarmStore((s) => s.agents)
-  const armLoad = useSwarmStore((s) => s.armLoad)
-  const gripTorque = useSwarmStore((s) => s.gripTorque)
+  const risk = useSwarmStore((s) => s.risk)
   const selectedAgentId = useSwarmStore((s) => s.selectedAgentId) as AgentId | null
   const selectAgent = useSwarmStore((s) => s.selectAgent)
   const isMobile = useIsMobile()
@@ -68,8 +67,6 @@ export function SwarmCore() {
       >,
     [rx, ry],
   )
-
-  if (!agents.scout) return null
 
   return (
     <section className="px-4 pb-4 sm:px-6">
@@ -128,8 +125,8 @@ export function SwarmCore() {
         </div>
 
         <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:gap-6">
-          <MeterBar label="ARM LOAD" value={armLoad} color="#38bdf8" />
-          <MeterBar label="GRIP TORQUE" value={gripTorque} color="#f59e0b" align="right" />
+          <MeterBar label="MONEY IN OPEN TRADES" value={risk.exposurePct} color="#38bdf8" />
+          <MeterBar label="DAY LOSS LIMIT USED" value={risk.dayStopUsedPct} color="#f59e0b" align="right" />
         </div>
 
         <div className="mt-4 flex gap-2 overflow-x-auto pb-1">

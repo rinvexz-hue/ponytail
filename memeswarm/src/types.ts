@@ -1,6 +1,4 @@
 // Shared, framework-agnostic types for the PACKHUNT dashboard.
-// simulation.ts depends only on this file — no React/UI imports here,
-// so the mock engine can later be swapped for a real data feed.
 
 export type AgentId =
   | 'scout'
@@ -14,7 +12,7 @@ export type AgentId =
 
 export type AgentStatus = 'EXECUTING' | 'STANDBY' | 'IDLE' | 'SCANNING' | 'GUARDING'
 
-export type ActionType = 'BUY' | 'SELL' | 'ROUTE' | 'FILL' | 'QUOTE' | 'HEDGE'
+export type ActionType = 'BUY' | 'SELL' | 'SCAN' | 'CHECK' | 'SKIP'
 
 export interface AgentMeta {
   id: AgentId
@@ -27,17 +25,16 @@ export interface AgentMeta {
 export interface AgentState {
   id: AgentId
   status: AgentStatus
-  value: number // signed % — this agent's live edge/contribution
-  sparkline: number[] // rolling buffer, last ~30 ticks
+  value: number // a real reading, in %; what it measures is in AGENT_DESCRIPTIONS
+  sparkline: number[] // the last ~30 readings
   justExecuted: boolean // true for the tick the agent entered EXECUTING
 }
 
 export interface TickerState {
+  mint: string
   symbol: string
   price: number
-  changePct: number
-  direction: 1 | -1
-  hasRealData: boolean
+  changePct: number // 24h
 }
 
 export type MarketStatus = 'connecting' | 'live' | 'degraded' | 'error'
@@ -53,7 +50,6 @@ export interface Candle {
 
 export interface LogEntry {
   id: string
-  cycle: number
   timestamp: number
   agentId: AgentId
   action: ActionType
@@ -63,91 +59,101 @@ export interface LogEntry {
 }
 
 export interface Position {
-  id: string
+  mint: string
   token: string
   entryPrice: number
-  currentPrice: number
-  units: number
-  notional: number
-  unrealizedPnl: number
+  currentPrice: number | null // null until the pool has been quoted
+  quoteAgeMs: number | null
+  notional: number // USD still in the trade
+  unrealizedPnl: number // what selling now would leave, after fees and price impact
   unrealizedPnlPct: number
-  stopPrice: number // exit if price falls here
-  armPrice: number // trailing stop arms once price clears this
-  trailArmed: boolean
-  openedAtCycle: number
-  openedAt: number
+  stopPrice: number
+  halfPrice: number // half is sold here
+  halfSold: boolean
+  closesAt: number // time limit
 }
 
 export interface KpiState {
   netEquity: number
-  netEquitySeries: number[]
+  netEquitySeries: number[] // after each closed trade
   seedEquity: number
   totalPnl: number
   totalPnlPct: number
   pnlSeries: number[]
-  isAllTimeHigh: boolean
-  volume24h: number
+  volume: number
   fills: number
+}
+
+// The forward test: what the rules did on coins they had not seen yet.
+export interface ExamStats {
+  n: number
+  needed: number
   wins: number
-  losses: number
-  hitRatePct: number
-  hitRateSeries: number[]
-  sharpe: number
+  avgPct: number // average P&L per trade, % of the ticket, after costs
+  avgWithoutBestPct: number
+  profitFactor: number
+  tStat: number
 }
 
-// Session-level risk containment status (see tuning.ts) — a hard cap on
-// new entries per rolling session plus a drawdown circuit breaker,
-// independent of any individual trade's signal quality.
-export interface RiskSessionState {
-  entriesUsed: number
-  entryLimit: number
-  killSwitchActive: boolean
-  resetsAt: number
+export interface RiskState {
+  blocked: string | null // why no new entries are allowed
+  halfSize: boolean
+  open: number
+  maxOpen: number
+  exposurePct: number // share of equity in open trades
+  dayStopUsedPct: number // how much of the 24h loss limit is gone
 }
 
-// One asset in the liquid trading universe, with the hourly indicators the
-// entry gate reads (as of the last closed hourly candle).
-export interface UniverseAssetState {
+export type ContractState = 'pending' | 'clean' | 'refused' | 'unread'
+
+// One pump.fun coin that passed the age, pool and volume rules.
+export interface ScopeCoin {
+  mint: string
   symbol: string
-  price: number
-  changePct: number
-  rsi: number
-  macdHist: number
-  trendStreak: number
-  eligible: boolean // passes trend + RSI + MACD right now
+  price: number | null
+  changeH1: number
+  liquidity: number
+  ageH: number
+  contract: ContractState
+  contractProblems: string[]
+  // From the last closed candle; null until candles are read
+  signal: {
+    pullbackPct: number
+    pullbackOk: boolean
+    toBreakoutPct: number // how far the close was from the breakout level (positive = above it)
+    breakoutOk: boolean
+    volumeX: number
+    volumeOk: boolean
+    closedAt: number
+  } | null
+  passed: number // of the 4 checks: contract, pullback, breakout, volume
   held: boolean
 }
 
-// The shared entry gate: hourly decisions only fire when marketFactor
-// clears the threshold and the composite signal is positive.
-export interface RegimeState {
-  ready: boolean // hourly history loaded and indicators computed
-  marketFactor: number
-  threshold: number
-  signal: number
-  nextDecisionAt: number // ms epoch of the next hourly close
-  lastDecision: string // plain-language outcome of the last hourly decision
+export interface ScanState {
+  ready: boolean // the first full round is done
+  nextCloseAt: number
+  lastDecision: string
+  progress: { done: number; total: number } | null // candles being read
+  btcChange: number | null // BTC over the last closed hour, %
+  funnel: { label: string; count: number }[]
 }
 
 export interface SimState {
-  cycle: number
   sessionStart: number
   marketStatus: MarketStatus
   marketStatusDetail?: string
-  regime: RegimeState
-  universe: UniverseAssetState[]
+  scan: ScanState
+  scope: ScopeCoin[]
   tickers: TickerState[]
   agents: Record<AgentId, AgentState>
   candles: Candle[]
   movingAverage: number[]
   kpis: KpiState
+  exam: ExamStats
   positions: Position[]
   log: LogEntry[]
-  resolvedCount: number
-  armLoad: number
-  gripTorque: number
-  alignment: number
-  riskSession: RiskSessionState
+  risk: RiskState
 }
 
 export type SimEvent =
@@ -155,7 +161,6 @@ export type SimEvent =
   | { type: 'loss'; agentId: AgentId; pnl: number }
   | { type: 'ath'; equity: number }
   | { type: 'riskFlag'; agentId: AgentId }
-  | { type: 'agentExecuting'; agentId: AgentId }
 
 export type TickListener = (state: SimState) => void
 export type EventListener = (event: SimEvent) => void

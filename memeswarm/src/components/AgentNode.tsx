@@ -39,10 +39,14 @@ export function AgentNode({ agentId, agent, x, y, selected, onSelect }: AgentNod
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setHovered(true)}
       onBlur={() => setHovered(false)}
-      className="absolute z-10 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border bg-void-panel/95 shadow-panel backdrop-blur-sm sm:h-auto sm:w-[124px] sm:flex-col sm:items-stretch sm:justify-start sm:gap-1 sm:rounded-lg sm:px-2.5 sm:py-2 sm:text-left"
+      className="absolute z-10 flex h-11 w-11 items-center justify-center rounded-full border bg-void-panel/95 shadow-panel backdrop-blur-sm sm:h-auto sm:w-[124px] sm:flex-col sm:items-stretch sm:justify-start sm:gap-1 sm:rounded-lg sm:px-2.5 sm:py-2 sm:text-left"
       style={{
         left: `${x}%`,
         top: `${y}%`,
+        // Centering goes through framer-motion: its scale animation replaces
+        // the whole transform, Tailwind's translate classes included.
+        x: '-50%',
+        y: '-50%',
         borderColor: selected ? meta.color : 'rgba(255,255,255,0.08)',
         boxShadow: selected ? `0 0 16px -2px ${meta.glow}` : undefined,
       }}

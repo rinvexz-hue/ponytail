@@ -7,15 +7,14 @@ import type { ActionType } from '../types'
 const ACTION_STYLES: Record<ActionType, string> = {
   BUY: 'bg-profit/10 text-profit border-profit/30',
   SELL: 'bg-amber/10 text-amber-soft border-amber/30',
-  ROUTE: 'bg-sky-500/10 text-sky-400 border-sky-500/30',
-  FILL: 'bg-slate-500/10 text-slate-300 border-slate-500/30',
-  QUOTE: 'bg-purple-500/10 text-purple-400 border-purple-500/30',
-  HEDGE: 'bg-loss/10 text-loss border-loss/30',
+  SCAN: 'bg-sky-500/10 text-sky-400 border-sky-500/30',
+  CHECK: 'bg-purple-500/10 text-purple-400 border-purple-500/30',
+  SKIP: 'bg-slate-500/10 text-slate-300 border-slate-500/30',
 }
 
 export function ActivityLog() {
   const log = useSwarmStore((s) => s.log)
-  const resolvedCount = useSwarmStore((s) => s.resolvedCount)
+  const closed = useSwarmStore((s) => s.exam.n)
 
   return (
     <div className="flex h-full flex-col">
@@ -48,8 +47,8 @@ export function ActivityLog() {
                 >
                   {entry.action}
                 </span>
-                <span className="w-12 shrink-0 font-semibold text-slate-300">{entry.token}</span>
-                <span className="min-w-0 flex-1 truncate text-slate-500">{entry.reason}</span>
+                <span className="w-16 shrink-0 truncate font-semibold text-slate-300" title={entry.token}>{entry.token}</span>
+                <span className="min-w-0 flex-1 truncate text-slate-400" title={entry.reason}>{entry.reason}</span>
                 {entry.pnl !== null && (
                   <span
                     className={
@@ -65,11 +64,11 @@ export function ActivityLog() {
           })}
         </AnimatePresence>
         {log.length === 0 && (
-          <div className="py-8 text-center font-mono text-xs text-slate-600">awaiting first fill…</div>
+          <div className="py-8 text-center font-mono text-xs text-slate-600">nothing logged yet</div>
         )}
       </div>
       <div className="mt-2 border-t border-void-border pt-2 font-mono text-[10px] tracking-wide text-slate-600">
-        {resolvedCount.toLocaleString()} resolved
+        {closed} closed trades
       </div>
     </div>
   )

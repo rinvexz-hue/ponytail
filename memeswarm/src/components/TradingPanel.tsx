@@ -10,7 +10,7 @@ export function TradingPanel() {
     <div className="grid grid-cols-1 gap-3 px-4 pb-4 sm:px-6 lg:grid-cols-2">
       <section className="panel p-4 ">
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="font-mono text-xs font-semibold tracking-widest text-slate-400">BALANCE HISTORY · 24H</h2>
+          <h2 className="font-mono text-xs font-semibold tracking-widest text-slate-400">REALIZED BALANCE · 24H</h2>
           <span className="font-mono text-xs font-bold text-slate-200">{formatUsd(netEquity)}</span>
         </div>
         <BalanceChart />

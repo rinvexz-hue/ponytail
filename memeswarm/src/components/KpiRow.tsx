@@ -23,12 +23,13 @@ function KpiCard({
 
 export function KpiRow() {
   const kpis = useSwarmStore((s) => s.kpis)
+  const exam = useSwarmStore((s) => s.exam)
 
   const pnlColor = kpis.totalPnl >= 0 ? '#22c55e' : '#ef4444'
 
   return (
     <div className="flex flex-wrap gap-3 px-4 py-4 sm:px-6">
-      <KpiCard label="NET EQUITY">
+      <KpiCard label="BALANCE (PAPER)">
         <AnimatedNumber
           value={kpis.netEquity}
           flash
@@ -52,8 +53,8 @@ export function KpiRow() {
             format={(v) => formatPct(v, 1)}
             className={'font-mono text-xs font-semibold ' + (kpis.totalPnl >= 0 ? 'text-profit' : 'text-loss')}
           />
-          {kpis.wins + kpis.losses < 20 && (
-            <span className="font-mono text-[9px] text-amber-soft">n={kpis.wins + kpis.losses}, low sample</span>
+          {exam.n < exam.needed && (
+            <span className="font-mono text-[9px] text-amber-soft">{exam.n} trades, says nothing yet</span>
           )}
         </div>
         <Sparkline data={kpis.pnlSeries} color={pnlColor} />
@@ -62,11 +63,11 @@ export function KpiRow() {
       <KpiCard
         label="TRADED VOLUME"
         sub={
-          <span className="font-mono text-[10px] text-slate-600">{kpis.fills.toLocaleString()} fills · Kraken</span>
+          <span className="font-mono text-[10px] text-slate-600">{kpis.fills.toLocaleString()} fills · PumpSwap</span>
         }
       >
         <AnimatedNumber
-          value={kpis.volume24h}
+          value={kpis.volume}
           format={(v) => formatUsd(v, { compact: true })}
           className="font-mono text-2xl font-bold text-slate-100"
         />
@@ -75,21 +76,14 @@ export function KpiRow() {
       <KpiCard
         label="HIT RATE"
         sub={
-          <span className="font-mono text-[10px] text-slate-600">
-            {kpis.wins}W / {kpis.losses}L · sharpe {kpis.sharpe.toFixed(2)}
+          <span className="font-mono text-[10px] text-slate-500">
+            {exam.wins}W / {exam.n - exam.wins}L
           </span>
         }
       >
-        {kpis.wins + kpis.losses === 0 ? (
-          <span className="font-mono text-2xl font-bold text-slate-500">—</span>
-        ) : (
-          <AnimatedNumber
-            value={kpis.hitRatePct}
-            format={(v) => `${v.toFixed(1)}%`}
-            className="font-mono text-2xl font-bold text-slate-100"
-          />
-        )}
-        <Sparkline data={kpis.hitRateSeries} color="#38bdf8" />
+        <span className={'font-mono text-2xl font-bold ' + (exam.n === 0 ? 'text-slate-500' : 'text-slate-100')}>
+          {exam.n === 0 ? '—' : `${((exam.wins / exam.n) * 100).toFixed(0)}%`}
+        </span>
       </KpiCard>
     </div>
   )

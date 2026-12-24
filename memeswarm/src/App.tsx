@@ -3,14 +3,14 @@ import './store'
 import { TickerBar } from './components/TickerBar'
 import { Header } from './components/Header'
 import { KpiRow } from './components/KpiRow'
-import { SignalBoard } from './components/SignalBoard'
+import { ScopeBoard } from './components/ScopeBoard'
 import { PositionsPanel } from './components/PositionsPanel'
 import { TradingPanel } from './components/TradingPanel'
 import { SwarmCore } from './components/SwarmCore'
-import { AlignmentBar } from './components/AlignmentBar'
-import { BacktestPanel } from './components/BacktestPanel'
+import { ExamPanel } from './components/ExamPanel'
+import { ReplayPanel } from './components/ReplayPanel'
 
-const SECTIONS = [KpiRow, SignalBoard, PositionsPanel, TradingPanel, SwarmCore, AlignmentBar, BacktestPanel]
+const SECTIONS = [KpiRow, PositionsPanel, ScopeBoard, ExamPanel, TradingPanel, SwarmCore, ReplayPanel]
 
 export default function App() {
   return (

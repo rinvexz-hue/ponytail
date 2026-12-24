@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    { "source": "/x/gecko/api/v2/networks/solana/:path*", "destination": "https://api.geckoterminal.com/api/v2/networks/solana/:path*" },
+    { "source": "/x/dex/latest/dex/pairs/solana/:path*", "destination": "https://api.dexscreener.com/latest/dex/pairs/solana/:path*" },
+    { "source": "/x/rug/v1/tokens/:mint/report", "destination": "https://api.rugcheck.xyz/v1/tokens/:mint/report" },
+    { "source": "/x/kraken/0/public/OHLC", "destination": "https://api.kraken.com/0/public/OHLC" }
+  ]
+}

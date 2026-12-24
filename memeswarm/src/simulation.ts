@@ -1,807 +1,608 @@
-// PACKHUNT live engine. Trades are simulated (paper only, no order is ever
-// placed), but every price is real, live Kraken market data — and the
-// trading logic is the exact strategy backtest.ts replays, on the same
-// timeframe, so a backtest result says something about what runs live.
+// PACKHUNT live engine: paper trades on real pump.fun prices. No order is ever
+// placed. Everything on screen is measured; nothing here uses randomness.
 //
-// Three cadences:
-//  - Kraken poll (~20s): refreshes prices for the whole roster (ticker bar)
-//    and the liquid trading universe.
-//  - Hourly close: reloads the universe's hourly candles, recomputes every
-//    indicator with backtest.ts's own prepareBasket(), and makes the entry
-//    decision exactly as simulateBasket() does at a candle close.
-//  - Fast UI tick (250-800ms): agent flavor, meters, and exit checks
-//    against the latest live price — stops and trails react between
-//    hourly closes, which is stricter than the backtest (it only checks at
-//    closes), never looser.
+// Two loops:
+//  - Hourly round: list the PumpSwap pools just before the hour closes, then
+//    read BTC and each coin's candles right after it, and judge every coin the
+//    moment its candles are in. All rules live in strategy.ts.
+//  - Quote poll (20s): live price and liquidity, for exits and the display.
 
 import type {
   ActionType,
   AgentId,
   AgentState,
+  AgentStatus,
   Candle,
+  ContractState,
   EventListener,
-  KpiState,
   LogEntry,
-  MarketStatus,
   Position,
+  ScopeCoin,
   SimEvent,
   SimState,
   TickListener,
-  TickerState,
-  UniverseAssetState,
 } from './types'
 import { AGENT_IDS } from './lib/agents'
-import { discoverKrakenAssets, fetchKrakenOHLC, fetchKrakenTicker, pickLiquidUniverse } from './lib/krakenData'
-import type { KrakenAsset, KrakenTick } from './lib/krakenData'
+import { fetchBars, fetchBtcChange, fetchContractProblems, fetchPumpPools, fetchQuotes } from './lib/marketData'
+import type { Pool, Quote } from './lib/marketData'
 import { loadPersistedState, savePersistedState } from './persistence'
-import { clamp, choice, diffs, mean, randNormal, randRange, stdDev, uid } from './lib/math'
-import { exitLevels, passesFilters, pickEntries, prepareBasket, sizeFraction, slippageFor } from './backtest'
-import type { PreparedBasket, RealBasketAsset } from './backtest'
+import type { HeldCoin } from './persistence'
+import { clamp, mean, sleep, uid } from './lib/math'
 import {
-  AGENT_BETA,
-  LIVE_RULES,
-  MAX_ENTRIES_PER_SESSION,
-  MAX_POSITIONS,
-  MAX_SESSION_DRAWDOWN_PCT,
-  REAL_VOL_FLOOR,
-  SEED_EQUITY,
-  SESSION_LENGTH_HOURS,
-  TAKER_FEE,
-} from './tuning'
+  HOUR,
+  applyBar,
+  applyExit,
+  examStats,
+  halfLevel,
+  liveExit,
+  marketProblem,
+  openTrade,
+  readSignal,
+  replay,
+  riskGate,
+  sellProceeds,
+  signalOk,
+  stopLevel,
+  ticketFor,
+} from './strategy'
+import type { Bar, ClosedTrade, ReplayResult, Sale } from './strategy'
+import { RULES, SEED_EQUITY } from './tuning'
 
-// ---------- tunables ----------
-const MIN_TICK_MS = 250
-const MAX_TICK_MS = 800
+const TICK_MS = 1000
+const POLL_MS = 20_000
+const POLL_GAP_MS = 5 * 60_000 // longer without quotes (sleep, closed tab) means exits may have been missed
+const CLOSE_GRACE_MS = 60_000 // let the last candle settle before reading it
+const LIST_LEAD_MS = 3 * 60_000 // the pool list takes up to 10 calls: read it before the close
+const RETRY_MS = 60_000
+const MAX_CANDLE_COINS = 40 // 40 calls of 13s fit inside RULES.entryWindowMs
+const CONTRACT_TTL_MS = HOUR
+const ACTIVE_MS = 3500 // how long an agent shows as busy after doing something
 const CANDLE_COUNT = 24
 const SPARKLINE_LEN = 30
-const EQUITY_SERIES_LEN = 60
 const LOG_MAX = 60
-const POLL_INTERVAL_MS = 20_000 // see krakenData.ts's ponytail note on Kraken's public rate-limit budget
-const HOUR = 3_600_000
-const UNIVERSE_SIZE = 16 // same breadth the tuner validates on (scripts/tune.ts)
-const HISTORY_DAYS = 30 // Kraken serves at most 720 hourly candles
-const CLOSE_GRACE_MS = 20_000 // let Kraken finalize the candle before reading it
 
-const ACTIONS_BY_AGENT: Record<AgentId, ActionType[]> = {
-  scout: ['ROUTE', 'QUOTE'],
-  sniper: ['BUY'],
-  sentiment: ['QUOTE'],
-  whalewatch: ['ROUTE', 'QUOTE'],
-  liquidity: ['ROUTE'],
-  risk: ['HEDGE'],
-  exit: ['SELL'],
-  treasury: ['FILL'],
-}
+const hourStart = (t: number) => Math.floor(t / HOUR) * HOUR
 
-const REASONS_BY_AGENT: Record<AgentId, string[]> = {
-  scout: [
-    'new 24h volume leader detected',
-    'order book depth increased sharply',
-    'spread tightened on watchlist pair',
-    'listing re-scanned for signal',
-  ],
-  sniper: [
-    'momentum confirmed',
-    'entry signal triggered',
-    'breakout above resistance',
-    'volume spike on entry candle',
-  ],
-  sentiment: [
-    'volatility regime turning bullish',
-    'momentum broadening across the book',
-    'trend confirmation strengthening',
-    'market breadth improving',
-  ],
-  whalewatch: [
-    'large order flow accumulating',
-    'order book imbalance shifting bid-side',
-    'block trade detected on the tape',
-    'resting size building at the bid',
-  ],
-  liquidity: [
-    'order book depth healthy',
-    'slippage tolerance adjusted',
-    'thin book — reducing size',
-    'spread widened — re-checking',
-  ],
-  risk: [
-    'volatility spike flagged',
-    'abnormal spread detected',
-    'drawdown check passed',
-    'position exposure verified',
-  ],
-  exit: [
-    'take-profit target hit',
-    'stop-loss triggered',
-    'trailing stop executed',
-    'momentum fading — closing',
-  ],
-  treasury: [
-    'settlement batch processed',
-    'balances reconciled',
-    'fee reserve topped up',
-    'profit swept to treasury',
-  ],
-}
-
-const KILL_SWITCH_REASON = 'entry blocked — session kill-switch tripped'
-const TICKET_CEILING_REASON = 'entry blocked — session ticket ceiling reached'
-
-const STATUS_WEIGHTS: Record<AgentId, Partial<Record<AgentState['status'], number>>> = {
-  scout: { SCANNING: 5, EXECUTING: 2, STANDBY: 2, IDLE: 1 },
-  sniper: { EXECUTING: 3, SCANNING: 3, STANDBY: 3, IDLE: 1 },
-  sentiment: { SCANNING: 5, EXECUTING: 2, STANDBY: 2 },
-  whalewatch: { SCANNING: 4, GUARDING: 2, STANDBY: 2, EXECUTING: 1 },
-  liquidity: { SCANNING: 4, STANDBY: 3, EXECUTING: 1, GUARDING: 1 },
-  risk: { GUARDING: 5, SCANNING: 3, EXECUTING: 1, STANDBY: 1 },
-  exit: { STANDBY: 4, EXECUTING: 3, SCANNING: 2, IDLE: 1 },
-  treasury: { STANDBY: 4, IDLE: 3, EXECUTING: 2 },
-}
-
-// ---------- math helpers ----------
-// clamp/randRange/randNormal/choice/mean/stdDev/diffs/uid now live in
-// ./lib/math so the backtester (backtest.ts) shares the exact same
-// implementations — see the import at the top of this file.
-
-function weightedStatus(weights: Partial<Record<AgentState['status'], number>>): AgentState['status'] {
-  const entries = Object.entries(weights) as [AgentState['status'], number][]
-  const total = entries.reduce((s, [, w]) => s + w, 0)
-  let r = Math.random() * total
-  for (const [status, w] of entries) {
-    r -= w
-    if (r <= 0) return status
-  }
-  return entries[0][0]
-}
-
-function pushCapped(arr: number[], value: number, cap: number): number[] {
-  const next = arr.length >= cap ? arr.slice(arr.length - cap + 1) : arr.slice()
-  next.push(value)
-  return next
-}
-
-// ---------- internal mutable engine state ----------
-interface EngineTicker {
-  symbol: string
-  basePrice: number
-  pct: number
-  hasRealData: boolean
-}
-
-interface EngineAgent {
-  id: AgentId
-  status: AgentState['status']
-  ticksInState: number
-  value: number
-  sparkline: number[]
-}
-
-interface EnginePosition {
-  id: string
-  token: string
-  entryPrice: number
-  peakPrice: number
-  units: number
-  notional: number
-  entryVol: number // hourly volatility at entry — exits are sized off this
-  openedAtCycle: number
-  openedAt: number
-}
-
-function nextHourClose(now: number): number {
-  return Math.floor(now / HOUR) * HOUR + HOUR + CLOSE_GRACE_MS
+interface Coin extends Pool {
+  bars: Bar[]
+  contract: { problems: string[] | null; at: number } // problems null: not read
 }
 
 class SwarmEngine {
-  private cycle = 0
   private sessionStart = Date.now()
-  private marketFactor = 0
-
-  private tickers: EngineTicker[] = []
-  private assets: KrakenAsset[] = []
-  private universe: KrakenAsset[] = []
-  private prep: PreparedBasket | null = null
-  private nextDecisionAt = nextHourClose(Date.now())
-  private lastDecision = 'loading hourly history…'
-  private status: MarketStatus = 'connecting'
-  private statusDetail: string | undefined
   private started = false
+  private scanProblem: string | undefined // pool list or candles
+  private quoteProblem: string | undefined // live prices
 
-  private agents: Record<AgentId, EngineAgent> = Object.fromEntries(
-    AGENT_IDS.map((id) => [
-      id,
-      {
-        id,
-        status: 'STANDBY' as const,
-        ticksInState: 0,
-        value: randRange(-4, 4),
-        sparkline: Array.from({ length: SPARKLINE_LEN }, () => randRange(-3, 3)),
-      },
-    ]),
-  ) as Record<AgentId, EngineAgent>
+  // What the rounds found
+  private poolsSeen = 0
+  private poolsOfAge = 0
+  private candidates: Coin[] = []
+  private coins = new Map<string, Coin>() // by mint; keeps candles between rounds
+  private btc = new Map<number, number>()
+  private ready = false
+  private nextCloseAt = hourStart(Date.now()) + HOUR
+  private progress: { done: number; total: number } | null = null
+  private lastDecision = 'listing pump.fun coins…'
 
+  // Live quotes
+  private quotes = new Map<string, Quote>()
+  private liquiditySeen = new Map<string, { at: number; usd: number }[]>() // held coins, last hour
+  private lastPollAt = 0
+  private watchedSince = Date.now()
+
+  // The book
   private equity = SEED_EQUITY
-  private equitySeries: number[] = Array.from({ length: EQUITY_SERIES_LEN }, () => SEED_EQUITY)
-  private pnlSeries: number[] = Array.from({ length: EQUITY_SERIES_LEN }, () => 0)
-  private hitRateSeries: number[] = Array.from({ length: EQUITY_SERIES_LEN }, () => 50)
-  private allTimeHighEquity = SEED_EQUITY
-  private volume24h = 0
+  private peakEquity = SEED_EQUITY
+  private volume = 0
   private fills = 0
-  private wins = 0
-  private losses = 0
-  private resolvedCount = 0
-
-  private candles: Candle[] = []
-  private candleVolumeBase = 0 // volume24h at the start of the current hourly candle
-  private movingAverage: number[] = []
-
-  private openPositions: EnginePosition[] = []
-
+  private trades: ClosedTrade[] = []
+  private positions: HeldCoin[] = []
   private log: LogEntry[] = []
-  private armLoad = 40
-  private gripTorque = 55
-  private alignment = 62
+  private candles: Candle[] = []
+  private volumeAtHour = 0 // `volume` when the current equity candle began
 
-  private timeoutId: ReturnType<typeof setTimeout> | null = null
-  private pollTimer: ReturnType<typeof setTimeout> | null = null
-  private hourTimer: ReturnType<typeof setTimeout> | null = null
+  private agents = Object.fromEntries(
+    AGENT_IDS.map((id) => [id, { status: 'STANDBY' as AgentStatus, until: 0, startedAt: 0, value: 0, sparkline: [0, 0] }]),
+  ) as Record<AgentId, { status: AgentStatus; until: number; startedAt: number; value: number; sparkline: number[] }>
+
   private tickListeners = new Set<TickListener>()
   private eventListeners = new Set<EventListener>()
-
   private lastPersistAt = 0
-  private unloadListenersAttached = false
-
-  // Session-level risk containment (see tuning.ts): a hard cap on new
-  // entries per rolling real-time session, plus a circuit breaker that
-  // halts new entries once the session's own drawdown gets too deep.
-  private sessionStartAt = Date.now()
-  private sessionStartEquity = SEED_EQUITY
-  private sessionEntries = 0
 
   constructor() {
-    if (!this.hydrateFromStorage()) this.seedCandles()
-  }
-
-  // Restores equity, positions, the trade log and balance history from this
-  // browser's localStorage (see persistence.ts) so a reload doesn't wipe a
-  // session. Prices and indicators re-resolve from Kraken instead.
-  private hydrateFromStorage(): boolean {
     const saved = loadPersistedState()
-    if (!saved) return false
-    this.cycle = saved.cycle
-    this.equity = saved.equity
-    this.equitySeries = saved.equitySeries
-    this.pnlSeries = saved.pnlSeries
-    this.hitRateSeries = saved.hitRateSeries
-    this.allTimeHighEquity = saved.allTimeHighEquity
-    this.volume24h = saved.volume24h
-    this.candleVolumeBase = saved.volume24h
-    this.fills = saved.fills
-    this.wins = saved.wins
-    this.losses = saved.losses
-    this.resolvedCount = saved.resolvedCount
-    this.log = saved.log
-    this.openPositions = saved.openPositions.map((p) => ({ ...p, entryVol: p.entryVol ?? REAL_VOL_FLOOR }))
-    this.candles = saved.candles
-    this.movingAverage = saved.movingAverage
-    return true
-  }
-
-  private persistNow() {
-    savePersistedState({
-      cycle: this.cycle,
-      equity: this.equity,
-      equitySeries: this.equitySeries,
-      pnlSeries: this.pnlSeries,
-      hitRateSeries: this.hitRateSeries,
-      allTimeHighEquity: this.allTimeHighEquity,
-      volume24h: this.volume24h,
-      fills: this.fills,
-      wins: this.wins,
-      losses: this.losses,
-      resolvedCount: this.resolvedCount,
-      log: this.log,
-      openPositions: this.openPositions,
-      candles: this.candles,
-      movingAverage: this.movingAverage,
-    })
-  }
-
-  // Throttled — the tick loop runs 1-4x/second and the saved state only needs
-  // to survive an accidental reload.
-  private maybePersist() {
-    const now = Date.now()
-    if (now - this.lastPersistAt < 4000) return
-    this.lastPersistAt = now
-    this.persistNow()
-  }
-
-  private seedCandles() {
-    const now = Date.now()
-    const hourStart = Math.floor(now / HOUR) * HOUR
-    for (let i = CANDLE_COUNT - 1; i >= 0; i--) {
-      this.candles.push({ time: hourStart - i * HOUR, open: this.equity, high: this.equity, low: this.equity, close: this.equity, volume: 0 })
-    }
-    this.recomputeMovingAverage()
-  }
-
-  private recomputeMovingAverage() {
-    const period = 5
-    this.movingAverage = this.candles.map((_, idx) => {
-      const start = Math.max(0, idx - period + 1)
-      return mean(this.candles.slice(start, idx + 1).map((c) => c.close))
-    })
-  }
-
-  start(onTick: TickListener, onEvent?: EventListener) {
-    this.tickListeners.add(onTick)
-    if (onEvent) this.eventListeners.add(onEvent)
-    if (!this.timeoutId) this.scheduleNext()
-    if (!this.started) {
-      this.started = true
-      this.bootstrap()
-    }
-
-    if (!this.unloadListenersAttached && typeof window !== 'undefined') {
-      this.unloadListenersAttached = true
-      const flush = () => this.persistNow()
-      window.addEventListener('pagehide', flush)
-      window.addEventListener('beforeunload', flush)
-    }
-
-    onTick(this.snapshot())
-    return () => {
-      this.tickListeners.delete(onTick)
-      if (onEvent) this.eventListeners.delete(onEvent)
-    }
-  }
-
-  stop() {
-    for (const t of [this.timeoutId, this.pollTimer, this.hourTimer]) if (t) clearTimeout(t)
-    this.timeoutId = this.pollTimer = this.hourTimer = null
-  }
-
-  // ---------- market data ----------
-
-  // Discover the roster, take one price/volume snapshot, pick the liquid
-  // universe from it, load its hourly history, then hand over to the
-  // recurring poll and the hourly decision loop.
-  private async bootstrap() {
-    try {
-      this.assets = await discoverKrakenAssets()
-      if (this.assets.length === 0) throw new Error('no tradable pairs discovered on Kraken')
-      this.tickers = this.assets.map((a) => ({ symbol: a.label, basePrice: 1, pct: 0, hasRealData: false }))
-      const ticks = await this.pollOnce()
-      this.universe = pickLiquidUniverse(this.assets, ticks, UNIVERSE_SIZE)
-      this.pollTimer = setTimeout(() => this.poll(), POLL_INTERVAL_MS)
-      await this.refreshHistory()
-      this.lastDecision = `ready — first decision at the next hourly close`
-    } catch (e) {
-      this.status = 'error'
-      this.statusDetail = e instanceof Error ? e.message : 'Kraken bootstrap failed'
-      this.pollTimer = setTimeout(() => this.bootstrap(), POLL_INTERVAL_MS)
-      return
-    }
-    this.scheduleHourly()
-  }
-
-  private async pollOnce(): Promise<Record<string, KrakenTick>> {
-    const ticks = await fetchKrakenTicker(this.assets)
-    const resolved = Object.keys(ticks).length
-    if (resolved === this.assets.length) {
-      this.status = 'live'
-      this.statusDetail = undefined
-    } else if (resolved > 0) {
-      this.status = 'degraded'
-      this.statusDetail = `${resolved}/${this.assets.length} pairs resolved`
+    if (saved) {
+      this.equity = saved.equity
+      this.peakEquity = saved.peakEquity
+      this.volume = saved.volume
+      this.fills = saved.fills
+      this.trades = saved.trades
+      this.positions = saved.positions
+      this.log = saved.log
+      this.candles = saved.candles
     } else {
-      this.status = 'error'
-      this.statusDetail = 'no pairs resolved — check network/CORS'
+      const flat = { open: this.equity, high: this.equity, low: this.equity, close: this.equity, volume: 0 }
+      this.candles = Array.from({ length: CANDLE_COUNT }, (_, i) => ({ time: hourStart(Date.now()) - (CANDLE_COUNT - 1 - i) * HOUR, ...flat }))
     }
-    for (const t of this.tickers) {
-      const real = ticks[t.symbol]
-      if (!real) continue
-      t.basePrice = real.price
-      t.pct = real.changePct
-      t.hasRealData = true
-    }
-    return ticks
+    this.volumeAtHour = this.volume - this.candles[this.candles.length - 1].volume
   }
 
-  private async poll() {
-    try {
-      await this.pollOnce()
-    } catch (e) {
-      this.status = 'error'
-      this.statusDetail = e instanceof Error ? e.message : 'Kraken poll failed'
+  start(onTick: TickListener, onEvent: EventListener) {
+    this.tickListeners.add(onTick)
+    this.eventListeners.add(onEvent)
+    if (this.started) return
+    this.started = true
+    setInterval(() => this.tick(), TICK_MS)
+    this.pollLoop()
+    this.roundLoop()
+    window.addEventListener('pagehide', () => this.persist())
+  }
+
+  private persist() {
+    const { equity, peakEquity, volume, fills, trades, positions, log, candles } = this
+    savePersistedState({ equity, peakEquity, volume, fills, trades, positions, log, candles })
+  }
+
+  private tick() {
+    this.tickCandle()
+    if (Date.now() - this.lastPersistAt > 4000) {
+      this.lastPersistAt = Date.now()
+      this.persist()
     }
-    this.pollTimer = setTimeout(() => this.poll(), POLL_INTERVAL_MS)
+    this.push()
   }
 
-  // Reloads the universe's closed hourly candles and recomputes every
-  // indicator with the backtest's own prepareBasket().
-  private async refreshHistory() {
-    const history: RealBasketAsset[] = []
-    for (const a of this.universe) {
-      try {
-        const { candles } = await fetchKrakenOHLC(a.pairKey, '1h', HISTORY_DAYS)
-        history.push({ label: a.label, candles }) // fetchKrakenOHLC returns closed candles only
-      } catch {
-        // one pair failing just leaves it out of this hour's basket
-      }
-    }
-    this.prep = prepareBasket(history, HOUR)
-    this.marketFactor = this.prep.marketFactor[this.prep.ticks - 1]
-  }
-
-  private scheduleHourly() {
-    this.nextDecisionAt = nextHourClose(Date.now())
-    this.hourTimer = setTimeout(() => this.onHourClose(), this.nextDecisionAt - Date.now())
-  }
-
-  private async onHourClose() {
-    try {
-      await this.refreshHistory()
-      this.decideEntry()
-    } catch (e) {
-      this.lastDecision = `skipped — ${e instanceof Error ? e.message : 'history refresh failed'}`
-    }
-    this.scheduleHourly()
-  }
-
-  // ---------- trading ----------
-
-  // The entry decision at an hourly close: the same containment checks and
-  // the same pickEntries() call simulateBasket() makes at a candle close.
-  private decideEntry() {
-    const prep = this.prep
-    if (!prep) return
-    const i = prep.ticks - 1
-    const say = (reason: string) => {
-      this.lastDecision = reason
-      this.pushLog({ agentId: 'sniper', action: 'BUY', token: '—', pnl: null, reason })
-    }
-
-    if (this.openPositions.length >= MAX_POSITIONS) return say('hold — max positions open')
-    if (this.equity <= this.sessionStartEquity * (1 - MAX_SESSION_DRAWDOWN_PCT / 100)) return say(KILL_SWITCH_REASON)
-    if (this.sessionEntries >= MAX_ENTRIES_PER_SESSION) return say(TICKET_CEILING_REASON)
-
-    const slots = Math.min(MAX_POSITIONS - this.openPositions.length, MAX_ENTRIES_PER_SESSION - this.sessionEntries)
-    const { assets, reason } = pickEntries(prep, i, LIVE_RULES, this.heldIndices(prep), slots)
-    if (assets.length === 0) return say(reason)
-
-    const bought: string[] = []
-    for (const a of assets) {
-      const token = prep.labels[a]
-      const price = this.priceFor(token)
-      if (price === undefined) continue // never fill at a placeholder price
-      const notional = this.equity * sizeFraction(prep.signal[i])
-      const entryPrice = price * (1 + slippageFor(notional))
-      this.openPositions.push({
-        id: uid(),
-        token,
-        entryPrice,
-        peakPrice: entryPrice,
-        units: notional / entryPrice,
-        notional,
-        entryVol: prep.vol[a][i],
-        openedAtCycle: this.cycle,
-        openedAt: Date.now(),
-      })
-      this.fills += 1
-      this.sessionEntries += 1
-      this.volume24h += notional
-      this.pushLog({
-        agentId: 'sniper',
-        action: 'BUY',
-        token,
-        pnl: null,
-        reason: `BUY — trend ${prep.trendStreak[a][i]}h, RSI ${prep.rsi[a][i].toFixed(0)}, MACD +`,
-      })
-      bought.push(token)
-    }
-    this.lastDecision = bought.length > 0 ? `bought ${bought.join(', ')}` : 'hold — no live price for the picked assets'
-  }
-
-  private heldIndices(prep: PreparedBasket): Set<number> {
-    const held = new Set(this.openPositions.map((p) => p.token))
-    return new Set(prep.labels.flatMap((l, a) => (held.has(l) ? [a] : [])))
-  }
-
-  private scheduleNext() {
-    const delay = randRange(MIN_TICK_MS, MAX_TICK_MS)
-    this.timeoutId = setTimeout(() => {
-      this.tick()
-      this.scheduleNext()
-    }, delay)
+  private push() {
+    const state = this.snapshot()
+    this.tickListeners.forEach((l) => l(state))
   }
 
   private emit(event: SimEvent) {
     this.eventListeners.forEach((l) => l(event))
   }
 
-  private tick() {
-    this.cycle += 1
+  // ---------- hourly round ----------
+
+  private async roundLoop() {
+    for (let first = true; ; ) {
+      try {
+        await this.listPools()
+        if (!first) await sleep(this.nextCloseAt + CLOSE_GRACE_MS - Date.now())
+        // Fixed before reading: if reading runs past the next close, the next
+        // round starts right away instead of skipping that hour.
+        this.nextCloseAt = hourStart(Date.now()) + HOUR
+        await this.readRound()
+        first = false
+        this.scanProblem = undefined
+        await sleep(this.nextCloseAt - LIST_LEAD_MS - Date.now())
+      } catch (e) {
+        this.progress = null
+        this.scanProblem = e instanceof Error ? e.message : 'market data unavailable'
+        this.lastDecision = `no data, retrying in a minute (${this.scanProblem})`
+        await sleep(RETRY_MS)
+      }
+    }
+  }
+
+  private async listPools() {
+    this.work('scout', 'SCANNING', 10 * 60_000)
+    const pools = await fetchPumpPools((soFar) => {
+      if (!this.ready) this.adopt(soFar) // first visit: show coins right away
+    })
+    if (pools.length === 0) throw new Error('no pump.fun pools in the list')
+    this.adopt(pools)
+    for (const mint of this.coins.keys()) {
+      if (!this.candidates.some((c) => c.mint === mint) && !this.positions.some((p) => p.mint === mint)) this.coins.delete(mint)
+    }
+    this.read('scout', (this.candidates.length / pools.length) * 100)
+    this.work('scout', 'EXECUTING')
+    this.addLog('scout', 'SCAN', '—', `${pools.length} pump.fun pools listed, ${this.candidates.length} pass age, pool size and volume`)
+  }
+
+  private adopt(pools: Pool[]) {
     const now = Date.now()
-
-    if (now - this.sessionStartAt >= SESSION_LENGTH_HOURS * HOUR) {
-      this.sessionStartAt = now
-      this.sessionStartEquity = this.equity
-      this.sessionEntries = 0
-    }
-
-    this.tickAgentsAndLog()
-    this.tickPositions()
-    this.tickEquity()
-    this.tickCandle()
-    this.tickMeters()
-    this.maybePersist()
-    this.pushOut()
+    const ageOk = pools.filter((p) => now - p.createdAt >= RULES.minAgeH * HOUR && now - p.createdAt <= RULES.maxAgeH * HOUR)
+    this.poolsSeen = pools.length
+    this.poolsOfAge = ageOk.length
+    // A close above the previous highs is by definition an up hour, so the
+    // coins rising most get their candles read first.
+    this.candidates = ageOk
+      .filter((p) => !marketProblem((now - p.createdAt) / HOUR, p.liquidity, p.volume24h))
+      .sort((a, b) => b.changeH1 - a.changeH1)
+      .slice(0, MAX_CANDLE_COINS)
+      .map((p) => this.track(p))
   }
 
-  private tickAgentsAndLog() {
-    for (const id of AGENT_IDS) {
-      const agent = this.agents[id]
-      agent.ticksInState += 1
+  private track(p: Pool): Coin {
+    const known = this.coins.get(p.mint)
+    const coin: Coin = { ...p, bars: known?.address === p.address ? known.bars : [], contract: known?.contract ?? { problems: null, at: 0 } }
+    this.coins.set(p.mint, coin)
+    return coin
+  }
 
-      if (agent.ticksInState >= 4 && Math.random() < 0.18) {
-        const next = weightedStatus(STATUS_WEIGHTS[id])
-        if (next !== agent.status) {
-          agent.status = next
-          agent.ticksInState = 0
-          if (next === 'EXECUTING') this.emit({ type: 'agentExecuting', agentId: id })
+  private async readRound() {
+    this.work('sentiment', 'EXECUTING')
+    this.btc = await fetchBtcChange().catch(() => this.btc) // old map lacks this hour, which means no entries; exits go on
+    const lastHour = hourStart(Date.now()) - HOUR
+    const btcNow = this.btc.get(lastHour)
+    if (btcNow !== undefined) this.read('sentiment', btcNow)
+    this.addLog('sentiment', 'CHECK', 'BTC', btcNow === undefined ? 'no BTC candle from Kraken: no entries this hour' : `${btcNow.toFixed(2)}% in the last closed hour (Kraken)`)
+
+    // Coins in the book first: their exits matter more than new entries.
+    const queue = [...new Set([...this.positions.map((p) => this.heldCoin(p)), ...this.candidates])]
+    this.lastDecision = 'judging each coin as its candles come in'
+    const retried = new Set<Coin>()
+    const notes: string[] = []
+    let read = 0
+    let done = 0
+    for (const coin of queue) {
+      this.progress = { done, total: queue.length }
+      try {
+        await this.readBars(coin)
+        read += 1
+        if (coin.bars.length > 0 && coin.bars[coin.bars.length - 1].time < lastHour && !retried.has(coin)) {
+          retried.add(coin)
+          queue.push(coin) // the last hour isn't published yet: look again at the end
         }
+        const note = this.candidates.includes(coin) ? await this.judge(coin) : null
+        if (note) {
+          notes.push(note)
+          this.lastDecision = notes.join(', ')
+        }
+      } catch {
+        // this coin keeps its old candles, which are too old to trade on
       }
-
-      const drift = AGENT_BETA[id] * this.marketFactor * 0.8 + randNormal() * 0.7
-      agent.value = clamp(agent.value + drift - agent.value * 0.05, -40, 40)
-      agent.sparkline = pushCapped(agent.sparkline, agent.value, SPARKLINE_LEN)
-
-      // SNIPER and EXIT log only their real decisions (decideEntry/closePosition).
-      if (id === 'sniper' || id === 'exit') continue
-
-      const activeChance = agent.status === 'EXECUTING' ? 0.55 : agent.status === 'SCANNING' ? 0.2 : agent.status === 'GUARDING' ? 0.15 : 0.05
-      if (Math.random() < activeChance * 0.25) this.appendLogEntry(id)
+      done += 1
+      if (read === 0 && done >= 3) throw new Error('candles unavailable')
+      this.work('scout', 'EXECUTING')
+    }
+    this.progress = null
+    this.ready = true
+    if (notes.length === 0) {
+      this.lastDecision = this.whyNothing()
+      this.addLog('sniper', 'SKIP', '—', this.lastDecision)
     }
   }
 
-  // Undefined until Kraken has actually quoted the symbol. Nothing may fill,
-  // exit or mark P&L at a made-up price.
-  private priceFor(symbol: string): number | undefined {
-    const t = this.tickers.find((x) => x.symbol === symbol)
-    return t?.hasRealData ? t.basePrice : undefined
+  private heldCoin(p: HeldCoin): Coin {
+    return (
+      this.coins.get(p.mint) ??
+      this.track({ address: p.pool, mint: p.mint, symbol: p.symbol, createdAt: p.createdAt, liquidity: p.liquidity, volume24h: 0, changeH1: 0 })
+    )
   }
 
-  private pushLog(entry: Omit<LogEntry, 'id' | 'cycle' | 'timestamp'>) {
-    const full: LogEntry = { id: uid(), cycle: this.cycle, timestamp: Date.now(), ...entry }
-    this.log = [full, ...this.log].slice(0, LOG_MAX)
+  private async readBars(coin: Coin) {
+    const bars = await fetchBars(coin.address, coin.mint)
+    coin.bars = bars.filter((b) => b.time + HOUR > coin.createdAt)
+    this.applyClosedBars(coin)
   }
 
-  // Flavor only: narration, never trading. Equity, fills and volume come
-  // exclusively from decideEntry()/closePosition().
-  private appendLogEntry(agentId: AgentId) {
-    const pool = this.universe.length > 0 ? this.universe : this.tickers.map((t) => ({ label: t.symbol }))
-    const token = pool.length > 0 ? choice(pool).label : '—'
-    this.pushLog({ agentId, action: choice(ACTIONS_BY_AGENT[agentId]), token, pnl: null, reason: choice(REASONS_BY_AGENT[agentId]) })
+  private whyNothing(): string {
+    const gate = riskGate(this.trades, this.equity, Date.now())
+    if (gate.blocked) return `no entries: ${gate.blocked}`
+    if (this.btcProblem()) return `no entries: ${this.btcProblem()}`
+    const best = this.buildScope().find((c) => !c.held)
+    return best ? `no coin passed every check; closest was ${best.symbol} with ${best.passed} of 4` : 'no pump.fun coin passes age, pool size and volume'
   }
 
-  // EXIT: stop / trailing stop / moonshot cap, sized off each position's
-  // entry-time hourly volatility — the same levels simulateBasket() uses.
-  private tickPositions() {
-    for (let i = this.openPositions.length - 1; i >= 0; i--) {
-      const p = this.openPositions[i]
-      const current = this.priceFor(p.token)
-      if (current === undefined) continue
-      p.peakPrice = Math.max(p.peakPrice, current)
+  private btcProblem(): string | null {
+    const change = this.btc.get(hourStart(Date.now()) - HOUR)
+    if (change === undefined) return 'BTC hour not read'
+    return change <= -RULES.maxBtcDropPct ? 'BTC fell more than 3% in the last hour' : null
+  }
 
-      const { stopPct, armPct, givePct, moonMult } = exitLevels(p.entryVol, LIVE_RULES)
+  // Reads the contract (at most once an hour per coin) and buys when every
+  // rule passes. Returns a line about it when there was a signal, else null.
+  private async judge(coin: Coin): Promise<string | null> {
+    const i = coin.bars.length - 1
+    const signal = readSignal(coin.bars, i)
+    if (!signal || !signal.pullbackOk) return null
 
-      let reason: string | null = null
-      if (current <= p.entryPrice * (1 - stopPct)) reason = 'stop-loss triggered'
-      else if (current >= p.entryPrice * moonMult) reason = 'take-profit target hit'
-      else if (current > p.entryPrice * (1 + armPct) && current <= p.peakPrice * (1 - givePct)) reason = 'trailing stop executed'
-
-      if (reason) {
-        this.openPositions.splice(i, 1)
-        this.closePosition(p, current, reason)
-      }
+    if (coin.contract.problems === null || Date.now() - coin.contract.at > CONTRACT_TTL_MS) {
+      this.work('risk', 'EXECUTING')
+      const problems = await fetchContractProblems(coin.mint, coin.address).catch(() => null)
+      if (problems?.length && coin.contract.problems === null) this.addLog('risk', 'CHECK', coin.symbol, `refused: ${problems.join(', ')}`)
+      coin.contract = { problems, at: Date.now() }
+      const checked = [...this.coins.values()].filter((c) => c.contract.problems !== null)
+      if (checked.length > 0) this.read('risk', (checked.filter((c) => c.contract.problems!.length === 0).length / checked.length) * 100)
     }
-  }
 
-  private closePosition(p: EnginePosition, current: number, reason: string) {
-    const agentId: AgentId = 'exit'
-    const exitPrice = current * (1 - slippageFor(p.units * current))
-    const pnl = (exitPrice - p.entryPrice) * p.units - TAKER_FEE * (p.notional + p.units * exitPrice)
+    if (!signalOk(signal) || coin.contract.problems?.length !== 0) return null
+    if (this.positions.some((p) => p.mint === coin.mint)) return null
 
-    this.equity += pnl
-    if (pnl > 0) {
-      this.wins += 1
-      this.emit({ type: 'profit', agentId, pnl })
-    } else {
-      this.losses += 1
-      if (pnl < 0) this.emit({ type: 'loss', agentId, pnl })
+    const skip = (reason: string) => {
+      this.addLog('sniper', 'SKIP', coin.symbol, `signal, but ${reason}`)
+      return `${coin.symbol} had a signal, but ${reason}`
     }
-    this.resolvedCount += 1
+    if (Date.now() - coin.bars[i].time - HOUR > RULES.entryWindowMs) return skip('it is older than 15 minutes')
+    const gate = riskGate(this.trades, this.equity, Date.now())
+    if (gate.blocked) return skip(gate.blocked)
+    if (this.btcProblem()) return skip(this.btcProblem()!)
+    if (this.positions.length >= RULES.maxOpen) return skip(`${RULES.maxOpen} trades are already open`)
+
+    // Fill at a quote taken now, never at the candle's close.
+    const quote = (await fetchQuotes([coin]).catch(() => new Map<string, Quote>())).get(coin.mint)
+    if (!quote) return skip('there is no live price')
+    if (quote.liquidity < RULES.minLiquidityUsd) return skip('the pool is under $50K now')
+    if (Math.abs(quote.price / signal.close - 1) * 100 > RULES.maxDriftPct) return skip('the price moved more than 10% since the close')
+
+    const ticket = ticketFor(this.equity, quote.liquidity, gate.sizeMult)
+    this.quotes.set(coin.mint, quote)
+    this.positions.push({
+      ...openTrade(ticket, quote.price, quote.liquidity, Date.now(), coin.bars[i].time),
+      mint: coin.mint,
+      pool: coin.address,
+      symbol: coin.symbol,
+      createdAt: coin.createdAt,
+      liquidity: quote.liquidity,
+    })
     this.fills += 1
-    this.volume24h += p.units * exitPrice
-    this.pushLog({ agentId, action: 'SELL', token: p.token, pnl, reason })
+    this.volume += ticket
+    this.work('sniper', 'EXECUTING')
+    this.addLog('sniper', 'BUY', coin.symbol, `${signal.pullbackPct.toFixed(0)}% under its high, broke out on ${signal.volumeX.toFixed(1)}x volume`)
+    this.persist()
+    return `bought ${coin.symbol}`
   }
 
-  private tickEquity() {
-    // NET EQUITY is realized cash only (closePosition() is the only place
-    // that moves it); unrealized P&L is shown separately per position.
-    if (this.equity > this.allTimeHighEquity) {
-      this.allTimeHighEquity = this.equity
+  // ---------- exits ----------
+
+  // Applies candles that closed since the last look, including those that
+  // closed while the tab was shut. The candle the trade was opened in also
+  // holds prices from before the entry, so only its close counts.
+  private applyClosedBars(coin: Coin) {
+    const p = this.positions.find((x) => x.mint === coin.mint)
+    if (!p) return
+    for (const bar of coin.bars.filter((b) => b.time > p.lastBar)) {
+      const sales = applyBar(p, bar, bar.time >= this.watchedSince || bar.time <= p.openedAt, p.liquidity)
+      for (const sale of sales) this.book(p, sale, bar.time + HOUR)
+      if (sales.some((s) => !s.exit.half)) return
+    }
+  }
+
+  private checkLiveExits() {
+    const now = Date.now()
+    for (const p of [...this.positions]) {
+      const q = this.quotes.get(p.mint)
+      if (!q || now - q.at > POLL_MS * 3) continue // no fresh price: never sell at a stale one
+      const seen = (this.liquiditySeen.get(p.mint) ?? []).filter((r) => now - r.at < HOUR)
+      seen.push({ at: q.at, usd: q.liquidity })
+      this.liquiditySeen.set(p.mint, seen)
+      p.liquidity = q.liquidity
+      const exit = liveExit(p, q.price, q.liquidity, Math.max(...seen.map((r) => r.usd)), now)
+      if (exit) this.book(p, applyExit(p, exit, q.liquidity), now)
+    }
+  }
+
+  private book(p: HeldCoin, { exit, proceeds, pnl }: Sale, at: number) {
+    this.equity += pnl
+    this.fills += 1
+    this.volume += proceeds
+    this.work('exit', 'EXECUTING')
+    this.addLog('exit', 'SELL', p.symbol, exit.reason, pnl)
+    if (!exit.half) {
+      this.positions = this.positions.filter((x) => x !== p)
+      this.liquiditySeen.delete(p.mint)
+      this.trades.push({ symbol: p.symbol, closedAt: at, pnl: p.realized, pnlPct: (p.realized / p.fullTicket) * 100 })
+    }
+    this.emit(pnl > 0 ? { type: 'profit', agentId: 'exit', pnl } : { type: 'loss', agentId: 'exit', pnl })
+    if (this.equity > this.peakEquity) {
+      this.peakEquity = this.equity
       this.emit({ type: 'ath', equity: this.equity })
     }
-    this.equitySeries = pushCapped(this.equitySeries, this.equity, EQUITY_SERIES_LEN)
-    this.pnlSeries = pushCapped(this.pnlSeries, this.equity - SEED_EQUITY, EQUITY_SERIES_LEN)
-    const totalTrades = this.wins + this.losses
-    this.hitRateSeries = pushCapped(this.hitRateSeries, totalTrades > 0 ? (this.wins / totalTrades) * 100 : 50, EQUITY_SERIES_LEN)
+    if (riskGate(this.trades, this.equity, Date.now()).blocked) this.emit({ type: 'riskFlag', agentId: 'risk' })
+    this.persist()
   }
 
-  // One candle per real clock hour of NET EQUITY, volume = notional traded
-  // that hour. Hours with the tab closed are filled flat.
+  // ---------- quotes ----------
+
+  private async pollLoop() {
+    for (;;) {
+      await this.poll().catch((e) => {
+        this.quoteProblem = e instanceof Error ? e.message : 'quotes unavailable'
+      })
+      await sleep(POLL_MS)
+    }
+  }
+
+  private async poll() {
+    const watch = [...this.positions.map((p) => ({ address: p.pool, mint: p.mint })), ...this.candidates.filter((c) => !this.positions.some((p) => p.mint === c.mint))]
+    if (watch.length === 0) return
+    const fresh = await fetchQuotes(watch)
+    if (fresh.size === 0) throw new Error('DexScreener returned no prices')
+    for (const [mint, q] of fresh) this.quotes.set(mint, q)
+    this.quoteProblem = undefined
+    if (Date.now() - this.lastPollAt > POLL_GAP_MS) {
+      // First look in a while: settle what happened in between before acting
+      // on today's price, or a missed stop would be booked at the wrong level.
+      this.watchedSince = Date.now()
+      for (const p of [...this.positions]) await this.readBars(this.heldCoin(p)).catch(() => undefined)
+    }
+    this.lastPollAt = Date.now()
+    this.checkLiveExits()
+
+    const quotes = [...fresh.values()]
+    const buys = quotes.reduce((s, q) => s + q.buysH1, 0)
+    const sells = quotes.reduce((s, q) => s + q.sellsH1, 0)
+    if (buys + sells > 0) this.read('whalewatch', ((buys - sells) / (buys + sells)) * 100)
+    this.read('liquidity', mean(watch.flatMap((c) => (fresh.has(c.mint) && this.coins.get(c.mint)?.liquidity ? [(fresh.get(c.mint)!.liquidity / this.coins.get(c.mint)!.liquidity - 1) * 100] : []))))
+    this.read('sniper', this.buildScope().reduce((best, c) => Math.max(best, c.passed * 25), 0))
+    this.read('exit', this.positions.length > 0 ? mean(this.buildPositions().map((p) => p.unrealizedPnlPct)) : 0)
+    this.read('treasury', (this.equity / SEED_EQUITY - 1) * 100)
+    this.work('whalewatch', 'SCANNING')
+    this.work('liquidity', 'SCANNING')
+    if (this.positions.length > 0) this.work('exit', 'GUARDING')
+  }
+
+  // ---------- display ----------
+
+  private work(id: AgentId, status: AgentStatus, ms = ACTIVE_MS) {
+    const a = this.agents[id]
+    a.status = status
+    a.until = Date.now() + ms
+    if (status === 'EXECUTING') a.startedAt = Date.now()
+  }
+
+  private read(id: AgentId, value: number) {
+    const a = this.agents[id]
+    a.value = value
+    a.sparkline = [...a.sparkline, value].slice(-SPARKLINE_LEN)
+  }
+
+  private addLog(agentId: AgentId, action: ActionType, token: string, reason: string, pnl: number | null = null) {
+    this.log = [{ id: uid(), timestamp: Date.now(), agentId, action, token, reason, pnl }, ...this.log].slice(0, LOG_MAX)
+  }
+
+  // One candle per clock hour of realized equity. Hours with the tab closed
+  // are filled flat.
   private tickCandle() {
     const close = this.equity
-    const hourStart = Math.floor(Date.now() / HOUR) * HOUR
-    let candles = this.candles
-    let last = candles[candles.length - 1]
-    while (last.time < hourStart) {
-      last = { time: Math.min(hourStart, Math.floor(last.time / HOUR) * HOUR + HOUR), open: last.close, high: last.close, low: last.close, close: last.close, volume: 0 }
-      candles = [...candles, last].slice(-CANDLE_COUNT)
-      this.candleVolumeBase = this.volume24h
+    let last = this.candles[this.candles.length - 1]
+    while (last.time < hourStart(Date.now())) {
+      last = { time: last.time + HOUR, open: last.close, high: last.close, low: last.close, close: last.close, volume: 0 }
+      this.candles = [...this.candles, last].slice(-CANDLE_COUNT)
+      this.volumeAtHour = this.volume
     }
-    candles = [
-      ...candles.slice(0, -1),
-      { ...last, close, high: Math.max(last.high, close), low: Math.min(last.low, close), volume: this.volume24h - this.candleVolumeBase },
+    const volume = this.volume - this.volumeAtHour
+    this.candles = [...this.candles.slice(0, -1), { ...last, close, high: Math.max(last.high, close), low: Math.min(last.low, close), volume }]
+  }
+
+  private buildScope(): ScopeCoin[] {
+    const held = new Set(this.positions.map((p) => p.mint))
+    const shown = [...this.coins.values()].filter((c) => held.has(c.mint) || this.candidates.includes(c))
+    return shown
+      .map((c): ScopeCoin => {
+        const q = this.quotes.get(c.mint)
+        const s = readSignal(c.bars, c.bars.length - 1)
+        const problems = c.contract.problems
+        const contract: ContractState = problems === null ? (c.contract.at > 0 ? 'unread' : 'pending') : problems.length > 0 ? 'refused' : 'clean'
+        return {
+          mint: c.mint,
+          symbol: c.symbol,
+          price: q?.price ?? null,
+          changeH1: q?.changeH1 ?? c.changeH1,
+          liquidity: q?.liquidity ?? c.liquidity,
+          ageH: (Date.now() - c.createdAt) / HOUR,
+          contract,
+          contractProblems: problems ?? [],
+          signal: s && {
+            pullbackPct: s.pullbackPct,
+            pullbackOk: s.pullbackOk,
+            toBreakoutPct: (s.close / s.level - 1) * 100,
+            breakoutOk: s.breakoutOk,
+            volumeX: s.volumeX,
+            volumeOk: s.volumeOk,
+            closedAt: c.bars[c.bars.length - 1].time + HOUR,
+          },
+          passed: [contract === 'clean', s?.pullbackOk, s?.breakoutOk, s?.volumeOk].filter(Boolean).length,
+          held: held.has(c.mint),
+        }
+      })
+      .sort((a, b) => Number(b.held) - Number(a.held) || b.passed - a.passed || (b.signal?.toBreakoutPct ?? -Infinity) - (a.signal?.toBreakoutPct ?? -Infinity))
+  }
+
+  // Each step counts only coins that passed the ones before it.
+  private buildFunnel(scope: ScopeCoin[]) {
+    const steps: { label: string; count: number }[] = [
+      { label: 'PUMP.FUN POOLS', count: this.poolsSeen },
+      { label: 'AGE 1-30 DAYS', count: this.poolsOfAge },
+      { label: 'POOL + VOLUME', count: this.candidates.length },
     ]
-    this.candles = candles
-    this.recomputeMovingAverage()
-  }
-
-  private tickMeters() {
-    this.armLoad = clamp(this.armLoad + randNormal() * 3 + this.marketFactor * 2, 8, 96)
-    this.gripTorque = clamp(this.gripTorque + randNormal() * 3 - this.marketFactor * 1.5, 8, 96)
-
-    const totalTrades = this.wins + this.losses
-    const hitRatePct = totalTrades > 0 ? (this.wins / totalTrades) * 100 : 50
-    const riskDamp = this.agents.risk.status === 'GUARDING' ? -2 : 1
-    const target = clamp(hitRatePct * 0.6 + (this.marketFactor + 1) * 20 + riskDamp * 3, 5, 98)
-    this.alignment = clamp(this.alignment + (target - this.alignment) * 0.08 + randNormal() * 0.6, 0, 100)
-  }
-
-  private buildKpis(): KpiState {
-    const totalPnl = this.equity - SEED_EQUITY
-    const totalTrades = this.wins + this.losses
-    const returns = diffs(this.equitySeries.slice(-21))
-    return {
-      netEquity: this.equity,
-      netEquitySeries: this.equitySeries,
-      seedEquity: SEED_EQUITY,
-      totalPnl,
-      totalPnlPct: (totalPnl / SEED_EQUITY) * 100,
-      pnlSeries: this.pnlSeries,
-      isAllTimeHigh: this.equity >= this.allTimeHighEquity,
-      volume24h: this.volume24h,
-      fills: this.fills,
-      wins: this.wins,
-      losses: this.losses,
-      hitRatePct: totalTrades > 0 ? (this.wins / totalTrades) * 100 : 50,
-      hitRateSeries: this.hitRateSeries,
-      // Sharpe-like ratio on equity RETURNS, not on the cumulative level.
-      sharpe: clamp(mean(returns) / (stdDev(returns) || 1), -3, 3),
+    let left = scope.filter((c) => this.candidates.some((x) => x.mint === c.mint))
+    const step = (label: string, ok: (c: ScopeCoin) => boolean | undefined) => {
+      left = left.filter(ok)
+      steps.push({ label, count: left.length })
     }
+    step('30-60% UNDER HIGH', (c) => c.signal?.pullbackOk)
+    step('CLEAN CONTRACT', (c) => c.contract === 'clean')
+    step('BREAKOUT', (c) => c.signal?.breakoutOk)
+    step('VOLUME 2X', (c) => c.signal?.volumeOk)
+    return steps
   }
 
   private buildPositions(): Position[] {
-    return this.openPositions.map((p) => {
-      const currentPrice = this.priceFor(p.token) ?? p.entryPrice // flat until Kraken quotes it
-      const unrealizedPnl = (currentPrice - p.entryPrice) * p.units
-      const { stopPct, armPct } = exitLevels(p.entryVol, LIVE_RULES)
-      const armPrice = p.entryPrice * (1 + armPct)
+    return this.positions.map((p) => {
+      const q = this.quotes.get(p.mint)
+      const unrealizedPnl = q ? sellProceeds(p.units, q.price, q.liquidity) - p.ticket : 0
       return {
-        id: p.id,
-        token: p.token,
-        entryPrice: p.entryPrice,
-        currentPrice,
-        units: p.units,
-        notional: p.notional,
+        mint: p.mint,
+        token: p.symbol,
+        entryPrice: p.entry,
+        currentPrice: q?.price ?? null,
+        quoteAgeMs: q ? Date.now() - q.at : null,
+        notional: p.ticket,
         unrealizedPnl,
-        unrealizedPnlPct: (unrealizedPnl / p.notional) * 100,
-        stopPrice: p.entryPrice * (1 - stopPct),
-        armPrice,
-        trailArmed: p.peakPrice > armPrice,
-        openedAtCycle: p.openedAtCycle,
-        openedAt: p.openedAt,
+        unrealizedPnlPct: (unrealizedPnl / p.ticket) * 100,
+        stopPrice: stopLevel(p),
+        halfPrice: halfLevel(p),
+        halfSold: p.halfSold,
+        closesAt: p.openedAt + RULES.maxHoldH * HOUR,
       }
     })
   }
 
-  private buildUniverse(): UniverseAssetState[] {
-    const prep = this.prep
-    if (!prep) return []
-    const i = prep.ticks - 1
-    return prep.labels.map((symbol, a) => {
-      const price = this.priceFor(symbol) ?? prep.price[a][i]
-      return {
-        symbol,
-        price,
-        // Real 24h change: live price vs the hourly close 24h ago (Kraken's
-        // ticker only offers "since 00:00 UTC").
-        changePct: i >= 24 ? (price / prep.price[a][i - 23] - 1) * 100 : 0,
-        rsi: prep.rsi[a][i],
-        macdHist: prep.macdHist[a][i],
-        trendStreak: prep.trendStreak[a][i],
-        eligible: !this.openPositions.some((p) => p.token === symbol) && passesFilters(prep, a, i, LIVE_RULES),
-        held: this.openPositions.some((p) => p.token === symbol),
-      }
-    })
+  // Runs the live rules over every candle loaded so far.
+  replay(): ReplayResult {
+    return replay([...this.coins.values()].filter((c) => c.bars.length > RULES.volumeBars), this.btc)
   }
 
-  private snapshot(): SimState {
-    const tickers: TickerState[] = this.tickers.map((t) => ({
-      symbol: t.symbol,
-      price: t.basePrice,
-      changePct: t.pct,
-      direction: t.pct >= 0 ? 1 : -1,
-      hasRealData: t.hasRealData,
-    }))
-
-    const agents = Object.fromEntries(
-      AGENT_IDS.map((id) => {
-        const a = this.agents[id]
-        return [
-          id,
-          {
-            id,
-            status: a.status,
-            value: a.value,
-            sparkline: a.sparkline,
-            justExecuted: a.status === 'EXECUTING' && a.ticksInState === 0,
-          } satisfies AgentState,
-        ]
-      }),
-    ) as Record<AgentId, AgentState>
-
-    const prep = this.prep
+  snapshot(): SimState {
+    const now = Date.now()
+    const scope = this.buildScope()
+    const gate = riskGate(this.trades, this.equity, now)
+    const series = [SEED_EQUITY]
+    for (const t of this.trades.slice(0, -1)) series.push(series[series.length - 1] + t.pnl)
+    series.push(this.equity)
+    const totalPnl = this.equity - SEED_EQUITY
     return {
-      cycle: this.cycle,
       sessionStart: this.sessionStart,
-      marketStatus: this.status,
-      marketStatusDetail: this.statusDetail,
-      regime: {
-        ready: prep !== null,
-        marketFactor: this.marketFactor,
-        threshold: LIVE_RULES.entryRegimeThreshold,
-        signal: prep ? prep.signal[prep.ticks - 1] : 0,
-        nextDecisionAt: this.nextDecisionAt,
+      // No live prices is worse than a missed scan: exits depend on them.
+      marketStatus: this.quoteProblem ? 'error' : this.scanProblem ? (this.quotes.size > 0 ? 'degraded' : 'error') : this.quotes.size > 0 || this.ready ? 'live' : 'connecting',
+      marketStatusDetail: this.quoteProblem ?? this.scanProblem,
+      scan: {
+        ready: this.ready,
+        nextCloseAt: this.nextCloseAt,
         lastDecision: this.lastDecision,
+        progress: this.progress,
+        btcChange: this.btc.get(hourStart(now) - HOUR) ?? null,
+        funnel: this.buildFunnel(scope),
       },
-      universe: this.buildUniverse(),
-      tickers,
-      agents,
+      scope,
+      tickers: scope.flatMap((c) => {
+        const q = this.quotes.get(c.mint)
+        return q ? [{ mint: c.mint, symbol: c.symbol, price: q.price, changePct: q.changeH24 }] : []
+      }),
+      agents: Object.fromEntries(
+        AGENT_IDS.map((id) => {
+          const a = this.agents[id]
+          const status = a.until > now ? a.status : id === 'risk' && gate.blocked ? 'GUARDING' : 'STANDBY'
+          return [id, { id, status, value: a.value, sparkline: a.sparkline, justExecuted: now - a.startedAt < TICK_MS } satisfies AgentState]
+        }),
+      ) as Record<AgentId, AgentState>,
       candles: this.candles,
-      movingAverage: this.movingAverage,
-      kpis: this.buildKpis(),
+      movingAverage: this.candles.map((_, i) => mean(this.candles.slice(Math.max(0, i - 4), i + 1).map((c) => c.close))),
+      kpis: {
+        netEquity: this.equity,
+        netEquitySeries: series.slice(-60),
+        seedEquity: SEED_EQUITY,
+        totalPnl,
+        totalPnlPct: (totalPnl / SEED_EQUITY) * 100,
+        pnlSeries: series.slice(-60).map((v) => v - SEED_EQUITY),
+        volume: this.volume,
+        fills: this.fills,
+      },
+      exam: examStats(this.trades),
       positions: this.buildPositions(),
       log: this.log,
-      resolvedCount: this.resolvedCount,
-      armLoad: this.armLoad,
-      gripTorque: this.gripTorque,
-      alignment: this.alignment,
-      riskSession: {
-        entriesUsed: this.sessionEntries,
-        entryLimit: MAX_ENTRIES_PER_SESSION,
-        killSwitchActive: this.equity <= this.sessionStartEquity * (1 - MAX_SESSION_DRAWDOWN_PCT / 100),
-        resetsAt: this.sessionStartAt + SESSION_LENGTH_HOURS * HOUR,
+      risk: {
+        blocked: gate.blocked,
+        halfSize: gate.sizeMult < 1,
+        open: this.positions.length,
+        maxOpen: RULES.maxOpen,
+        exposurePct: (this.positions.reduce((s, p) => s + p.ticket, 0) / this.equity) * 100,
+        dayStopUsedPct: clamp((-gate.dayPnlPct / RULES.dayStopPct) * 100, 0, 100),
       },
     }
-  }
-
-  private pushOut() {
-    const state = this.snapshot()
-    this.tickListeners.forEach((l) => l(state))
   }
 }
 
