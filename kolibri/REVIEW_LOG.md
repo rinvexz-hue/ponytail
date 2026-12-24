@@ -142,6 +142,9 @@ Synthetic 30-day backtest, `E_gm` raw (random-walk data, no edge by construction
 | 75 | Risk | cash claimed by resting entries was not counted; the second fill bounced (`acked -> rejected`) and the desk killed itself | size is capped by `Executioner.free_cash()` | `test_two_entries_never_need_more_cash_than_there_is` |
 | 76 | Backtest | never checked against pure chance | driftless random walk, no fees: 4 seeds, 668 trades, t between −1.1 and +0.6 (no lookahead profit) | `test_a_random_walk_earns_nothing` |
 | 77 | UI | delta chart had two y-scales in one plot; VWAP ran through midnight; tooltips vanished every 2 s; decimal points and commas mixed | two panels; VWAP restarts at 00:00 UTC; DOM patching instead of redraw; one Dutch number format | headless Chromium, 4 tabs × 2 widths: no errors, no overflow, tooltip survives a refresh |
+| 78 | Graduation | the luck bar used a hand-kept count of ideas; tuning a value and re-running until it passed was free | every config / setup tried is logged once in `data/ideas.jsonl` and raises the t-score bar | `test_every_new_idea_is_logged_once_and_raises_the_bar` |
+| 79 | Graduation | 14 days of paper was enough for real money | 30 days | config |
+| 80 | Checklist | nothing asked who is on the losing side; the unseen-data date was older than the AI that last changed the rules | payer named per setup; cutoff moved to October 2026 | `test_build_progress_and_standalone_dashboard` |
 
 Every formula is checked against the guide's worked numbers: EV +7.50, break-even 42 %, win-rate band
 31–59 % at 50 trades, 1 057 trades to clear break-even, 50.4 % still down after 10 trades, Kelly 5.2 %

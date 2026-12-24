@@ -65,6 +65,18 @@ def kelly(p: float, payoff: float) -> float:
     return p - (1 - p) / payoff if payoff > 0 else -1.0
 
 
+def growth(p: float, payoff: float, bet: float) -> float:
+    """Average log growth of the account per trade when `bet` of it is lost on each losing trade."""
+    if bet >= 1:
+        return -math.inf
+    return p * math.log(1 + bet * payoff) + (1 - p) * math.log(1 - bet)
+
+
+def quality(skill: float, bets: float) -> float:
+    """Fundamental law (Grinold 1989): quality of a system = skill per bet x sqrt(independent bets a year)."""
+    return skill * math.sqrt(bets)
+
+
 def prob_losing_streak(n: int, q: float, k: int) -> float:
     """Chance of at least one run of >= k losses in n trades, loss probability q. Exact (dynamic programming)."""
     if k <= 0:

@@ -27,6 +27,7 @@ from typing import Any
 
 import yaml
 
+from kolibri.auditor.ideas import log_ideas
 from kolibri.backtest.engine import run
 from kolibri.backtest.metrics import summarize
 from kolibri.core.config import CONFIG_DIR, Config, get_path, with_overrides
@@ -110,6 +111,8 @@ def optimize(cfg: Config, bars: dict[str, list[Bar]], folds: int = 4, holdout_fr
     cfgs = [with_overrides(cfg, c | EXPLORE) for c in combos] + [with_overrides(cfg, EXPLORE)]
     with ProcessPoolExecutor(workers, initializer=_init, initargs=(_slice(bars, t0, split),)) as pool:
         results = list(pool.map(_run, cfgs))
+
+    log_ideas(cfg, "optimize", [(c, "", tr) for c, (tr, _) in zip(cfgs, results, strict=True)])
 
     scored = [_robust(tr, bounds, min_fold_trades) for tr, _ in results]
     shape = [len(v) for v in GRID.values()]

@@ -83,7 +83,7 @@ kolibri optimize --days 120      # robuuste zoektocht + winkans-kalibratie; lees
 > **Geen trades na deze fase?** Zonder gemeten voordeel is de verwachte winst na Kraken-fees negatief en
 > weigert KOLIBRI elke trade. Zegt `research` STOP, begin dan niet aan fase 3: paper trading levert dan niets op.
 
-## Fase 3 — Paper trading (minimaal 2 weken, liefst 4)
+## Fase 3 — Paper trading (minimaal een maand)
 
 ```bash
 docker compose up -d --build     # MODE=paper staat in .env
@@ -92,7 +92,7 @@ docker compose up -d --build     # MODE=paper staat in .env
   afgewezen" (welke controle blokkeert het vaakst?) en de vermogenslijn.
 - Wijzig in deze periode **niets** aan de instellingen (anders begint het bewijs opnieuw).
 
-Na ≥ 14 dagen en ≥ 10 paper trades:
+Na ≥ 30 dagen en ≥ 10 paper trades:
 ```bash
 kolibri graduate --days 120      # leest automatisch het paper-journaal
 ```

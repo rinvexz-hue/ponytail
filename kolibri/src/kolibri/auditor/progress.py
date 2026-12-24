@@ -7,21 +7,33 @@ backtest baseline) into one verdict a human can read in five seconds."""
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from kolibri.auditor import edge
+from kolibri.auditor.ideas import ideas_tested
 from kolibri.auditor.preflight import checklist
 from kolibri.core.config import Config, with_overrides
 from kolibri.core.journal import Journal
 
 ROLLING = 20  # trades in the rolling expectancy window
 MIN_JUDGE = 10  # fewer trades than this: too early to call a direction
-# The setups and parameters were designed with an AI whose training data runs to mid-2026: only market
+# The trading rules were last changed with an AI whose training data runs to October 2026: only market
 # data after this date can be a fair out-of-sample test of them (the AI may "remember" older moves).
-AI_DESIGN_CUTOFF_MS = int(datetime(2026, 7, 1, tzinfo=UTC).timestamp() * 1000)
+AI_DESIGN_CUTOFF_MS = int(datetime(2026, 11, 1, tzinfo=UTC).timestamp() * 1000)
+# "Who is paying me, and why?" An edge is money someone else leaves on the table. These are hypotheses, to be
+# confirmed by the measured gross result; a setup without a payer is hope, not an edge.
+WHO_PAYS: dict[str, str] = {
+    "A_pullback": "traders die in een stijgende trend te vroeg of in paniek verkopen",
+    "B_meanrev": "paniekverkopers die tegen elke prijs weg willen",
+    "C_breakout": "traders die laat instappen en achter de uitbraak aan kopen",
+    "D_sweep": "traders van wie de stop-loss net onder een bodem afgaat",
+}
+FADE = (("Backtest", 0.0), ("Nieuwe data", 0.26), ("Als het bekend is", 0.58))  # McLean & Pontiff (2016)
+YEAR_MS = 365.25 * 86_400_000
 
 
 def _trades(path: str) -> list[dict[str, Any]]:
@@ -89,11 +101,16 @@ def _nl(x: float, d: int = 2, sign: bool = False) -> str:
     return s.translate(str.maketrans(",.", ".,")).replace("-", "−")
 
 
+def _cost_r(t: dict[str, Any]) -> float:
+    """Fees of one journaled trade, in R."""
+    pnl = float(t.get("pnl") or 0)
+    return float(t.get("fees") or 0) * float(t["r"]) / pnl if pnl else 0.0
+
+
 def quant(trades: list[dict[str, Any]], cfg: Config, rep: dict[str, Any]) -> dict[str, Any]:
     """The casino view of a trade history: EV after costs, how sure, how big to bet, what streaks cost."""
     rs = [float(t["r"]) for t in trades]
-    costs = [float(t.get("fees") or 0) * float(t["r"]) / float(t["pnl"]) for t in trades
-             if float(t.get("pnl") or 0) and float(t["r"])]  # fees in R
+    costs = [_cost_r(t) for t in trades]
     risk = float(cfg.risk.risk_per_trade_pct) / 100
     n = len(rs)
     wins, losses = [r for r in rs if r > 0], [-r for r in rs if r < 0]
@@ -117,11 +134,27 @@ def quant(trades: list[dict[str, Any]], cfg: Config, rep: dict[str, Any]) -> dic
     ev_r = statistics.mean(rs) if rs else 0.0
     cost_r = statistics.mean(costs) if costs else 0.0
     t = edge.t_score(rs)
-    req_t = edge.required_t(cfg.graduation.ideas_tested, float(cfg.graduation.min_t_score))
+    ideas = ideas_tested(cfg)
+    req_t = edge.required_t(ideas, float(cfg.graduation.min_t_score))
     needed = edge.trades_needed(p, be) if be is not None else None
     wf = rep.get("walk_forward", [])
     unseen = bool(wf) and min(int(w["start"]) for w in wf) >= AI_DESIGN_CUTOFF_MS
     pos_windows = next((c["pass"] for c in rep.get("checks", []) if c["name"] == "oos.positive_windows"), False)
+
+    setups: list[dict[str, Any]] = []
+    for s in sorted({str(x.get("setup", "")) for x in trades}):
+        own = [x for x in trades if str(x.get("setup", "")) == s]
+        sr = [float(x["r"]) for x in own]
+        sc = statistics.mean(_cost_r(x) for x in own)
+        setups.append({"setup": s, "n": len(own), "net_r": statistics.mean(sr), "cost_r": sc,
+                       "gross_r": statistics.mean(sr) + sc, "t_score": edge.t_score(sr), "payer": WHO_PAYS.get(s)})
+    unnamed = [x["setup"] or "onbekend" for x in setups if not x["payer"]]
+
+    payoff = avg_win / avg_loss if avg_loss else 0.0
+    full_kelly = max(0.0, edge.kelly(p, payoff)) if wins and losses else 0.0
+    years = (int(trades[-1]["closed_ts"]) - int(trades[0]["closed_ts"])) / YEAR_MS if n >= 5 else 0.0
+    per_year = n / years if years > 1 / 365.25 else None  # under a day of trades: no yearly pace yet
+    skill = t / math.sqrt(n) if n else 0.0  # average result in units of its own noise, per trade
 
     def item(q: str, ok: bool, value: str, rule: str) -> dict[str, Any]:
         return {"q": q, "pass": bool(ok), "value": value, "rule": rule}
@@ -133,15 +166,18 @@ def quant(trades: list[dict[str, Any]], cfg: Config, rep: dict[str, Any]) -> dic
              f"{_nl(n, 0)} van {_nl(needed, 0)}" if needed else f"{_nl(n, 0)} · winkans onder break-even",
              "hele 95 %-band boven break-even"),
         item("Geen geluk: t-score", t >= req_t, _nl(t),
-             f"minstens {_nl(req_t, 1)} ({cfg.graduation.ideas_tested} ideeën geteld)"),
+             f"minstens {_nl(req_t, 1)} ({ideas} ideeën geteld)"),
         item("Getest op data die het ontwerp niet kende", unseen and bool(pos_windows),
              "geen rapport" if not wf else "deels vóór de AI-trainingsgrens" if not unseen
              else "ja" if pos_windows else "te weinig winstgevende tijdvakken",
-             "walk-forward, na juli 2026, ≥ 3 winstgevende tijdvakken"),
+             "walk-forward, na oktober 2026, ≥ 3 winstgevende tijdvakken"),
         item("Inzet per trade ≤ halve Kelly", n > 0 and risk <= half_kelly,
              f"{_nl(risk * 100)} % vs {_nl(half_kelly * 100)} %", "Kelly met 2 punten lagere winkans, gehalveerd"),
         item("Edge als die live maar de helft is", n > 0 and ev_r > cost_r, f"{_nl((ev_r - cost_r) / 2, 3, True)} R",
              "halve bruto edge min volle kosten > 0"),
+        item("Wie betaalt ons, en waarom", n > 0 and not unnamed,
+             "geen trades" if not n else f"onbekend bij {', '.join(unnamed)}" if unnamed else "benoemd",
+             "elke strategie heeft een tegenpartij die geld laat liggen"),
         item("Munten die samen bewegen als één bet", True, "actief", "risk officer: effectief aantal bets"),
         item("Wie plaatst de orders", True, "code", "nooit een denkend model tussen signaal en order"),
     ]
@@ -153,6 +189,16 @@ def quant(trades: list[dict[str, Any]], cfg: Config, rep: dict[str, Any]) -> dic
         "streak_cost": [[x, edge.drawdown_after_losses(10, x / 100)] for x in (0.25, 0.5, 1, 2, 5)],
         "max_dd_pct": dd * 100, "recovery_pct": edge.recovery_gain(dd) * 100,
         "monte_carlo": edge.monte_carlo(rs, horizon=100, paths=300) if n >= 5 else [],
+        "still_down": [[k, edge.prob_down_after(k, p, avg_win, avg_loss, 0.0)] for k in (10, 100, 500, 1000, 2000)]
+        if n >= 5 and wins and losses else [],
+        "full_kelly": full_kelly,
+        "kelly_curve": [[m / 10, edge.growth(p, payoff, full_kelly * m / 10)] for m in range(25)
+                        if full_kelly * m / 10 < 1] if full_kelly else [],
+        "fade": [[name, (ev_r + cost_r) * (1 - cut), (ev_r + cost_r) * (1 - cut) - cost_r] for name, cut in FADE]
+        if n else [],
+        "skill": skill, "per_year": per_year,
+        "years_to_proof": max(0.0, (req_t / skill) ** 2 - n) / per_year if per_year and skill > 0 else None,
+        "setups": setups, "ideas": ideas,
         "returns": rs, "checklist": checklist_, "passed": sum(c["pass"] for c in checklist_),
     }
 

@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from kolibri.auditor import edge
-from kolibri.auditor.progress import _nl, quant
+from kolibri.auditor.ideas import ideas_tested, log_ideas
+from kolibri.auditor.progress import WHO_PAYS, _nl, quant
 from kolibri.backtest.engine import run
 from kolibri.core.config import Config, with_overrides
 from kolibri.core.models import Bar, ClosedTrade
@@ -61,9 +62,11 @@ def render(r: dict[str, Any]) -> str:
         "## Per setup", "",
         "Alle signalen die KOLIBRI's andere filters halen, ook zonder bewezen edge. Bruto = wat het signaal waard is;"
         " kosten = fees. Bruto rond 0 = geen edge; bruto positief maar netto negatief = de fees zijn het probleem.", "",
-        "| setup | trades | bruto | kosten | netto per trade | t-score |", "|---|---|---|---|---|---|",
+        "| setup | trades | bruto | kosten | netto per trade | t-score | wie betaalt ons? (hypothese) |",
+        "|---|---|---|---|---|---|---|",
         *[f"| {s} | {v['trades']} | {_nl(v['gross_r'], 3, True)} R | {_nl(v['cost_r'], 3)} R "
-          f"| {_nl(v['expectancy_r'], 3, True)} R | {_nl(v['t_score'])} |" for s, v in r["by_setup"].items()],
+          f"| {_nl(v['expectancy_r'], 3, True)} R | {_nl(v['t_score'])} "
+          f"| {WHO_PAYS.get(s) or 'niet te noemen: hoop, geen edge'} |" for s, v in r["by_setup"].items()],
         "", f"Met de huidige instellingen (inclusief de eis op verwachte winst) handelt KOLIBRI hiervan "
         f"{r['gated_trades']} trades.",
         "", "## GOD MODE-regels kaal gehandeld (E_gm, zonder KOLIBRI-filters)", "",
@@ -73,6 +76,8 @@ def render(r: dict[str, Any]) -> str:
         "", "## Casino-checklist (alle backtest-trades)", "",
         *[f"- {'✅' if c['pass'] else '❌'} {c['q']}: **{c['value']}** (regel: {c['rule']})" for c in q["checklist"]],
         "", "## Optimizer", "", r["optimizer"], "",
+        f"Geteste ideeën tot nu toe: {r['ideas']} (logboek: data/ideas.jsonl). Hoe meer ideeën, hoe hoger de lat"
+        " voor de t-score.", "",
         "## Graduatie", "", f"Fase: **{r['stage']}** · zie data/graduation_report.md voor elke check.", "",
     ]
     return "\n".join(lines)
@@ -88,6 +93,8 @@ def research(cfg: Config, bars: dict[str, list[Bar]], days: int, skip_optimize: 
     res = gated if len(gated.trades) >= MIN_TRADES else run(with_overrides(cfg, EXPLORE), bars)
     raw = run(with_overrides(cfg, {"strategy.raw_setups": ["E_gm"]}), bars)
     gm = [t for t in raw.trades if t.setup == "E_gm"]
+    log_ideas(cfg, "research", [(cfg, s, [t for t in res.trades if t.setup == s]) for s in by_setup(res.trades)]
+              + [(cfg, "E_gm kaal", gm)])
     opt_text = "overgeslagen (--skip-optimize)"
     if not skip_optimize:
         opt = optimize(cfg, bars)
@@ -105,7 +112,7 @@ def research(cfg: Config, bars: dict[str, list[Bar]], days: int, skip_optimize: 
         "stats": {k: v for k, v in res.stats.items() if not k.startswith("by_")},
         "by_setup": by_setup(res.trades),
         "gated_trades": len(gated.trades), "gm_raw": score(gm),
-        "rejections": res.rejections, "optimizer": opt_text, "stage": rep["stage"],
+        "rejections": res.rejections, "optimizer": opt_text, "stage": rep["stage"], "ideas": ideas_tested(cfg),
         "casino": quant(_dicts(res.trades), cfg, rep),
     }
     Path(out_dir).mkdir(parents=True, exist_ok=True)

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from kolibri.auditor import edge
+from kolibri.auditor.ideas import ideas_tested, log_ideas
 from kolibri.backtest.engine import run
 from kolibri.backtest.metrics import monte_carlo_dd, summarize
 from kolibri.core.config import Config, get_path, with_overrides
@@ -75,12 +76,15 @@ def walk_forward(cfg: Config, bars: dict[str, list[Bar]], optimize: bool = False
         if optimize and len(cfg.tunable) >= 2 and w > 1:  # window 1 has no prior OOS-free fit segment
             p1, p2 = cfg.tunable[0], cfg.tunable[1]  # 3x3 grid on the first two tunables only
             best = -math.inf
+            tried = []
             for f1, f2 in product((0.8, 1.0, 1.2), repeat=2):
                 ov = {p1: _perturb(get_path(cfg, p1), f1), p2: _perturb(get_path(cfg, p2), f2)}
                 res = run(with_overrides(cfg, ov), _slice(bars, ws - seg - warm, ws - DAY_MS))  # 1-day gap
+                tried.append((with_overrides(cfg, ov), "", res.trades))
                 score = res.stats["expectancy_r"] if res.stats["trades"] >= 20 else -math.inf
                 if score > best:
                     best, wcfg, chosen = score, with_overrides(cfg, ov), ov
+            log_ideas(cfg, "walk-forward", tried)
         res = run(wcfg, _slice(bars, ws - warm, we))
         wt = [t for t in res.trades if t.opened_ts >= ws]
         curve += [(t, e) for t, e in res.curve if t >= ws]
@@ -108,6 +112,7 @@ def paper_trades(journal_path: str | Path) -> list[ClosedTrade]:
 def build_report(cfg: Config, bars: dict[str, list[Bar]], paper_journal: str | Path | None = None,
                  optimize: bool = False, live_journal: str | Path | None = None) -> dict[str, Any]:
     trades, windows, curve = walk_forward(cfg, bars, optimize=optimize)
+    log_ideas(cfg, "graduate", [(cfg, "", trades)])  # hand-tuned values count as ideas too
     st = summarize(trades, curve)
     checks = _core_checks("oos", st, cfg)
     pos_windows = sum(1 for w in windows if w["trades"] and w["expectancy_r"] > 0)
@@ -193,7 +198,8 @@ def _edge_checks(trades: list[ClosedTrade], cfg: Config) -> list[dict[str, Any]]
         p = len(wins) / len(rs) - 0.02
         half_kelly = max(0.0, edge.kelly(p, statistics.mean(wins) / statistics.mean(losses))) / 2 * 100
     out = [
-        _check("oos.t_score", edge.t_score(rs), ">=", round(edge.required_t(g.ideas_tested, float(g.min_t_score)), 2)),
+        _check("oos.t_score", edge.t_score(rs), ">=",
+               round(edge.required_t(ideas_tested(cfg), float(g.min_t_score)), 2)),
         # assume the live edge is half the backtest: half the gross edge minus the full costs must stay > 0
         _check("oos.edge_after_haircut_r", (net - cost) / 2 if rs else -1.0, ">", 0.0),
     ]

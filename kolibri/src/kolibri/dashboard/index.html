@@ -234,14 +234,14 @@ main > section:nth-child(2) { animation-delay: .05s; } main > section:nth-child(
 #m-tape th, #m-tape td { padding: 7px 6px; } #m-tape td { position: relative; } #m-tape td:first-child { color: var(--moss); }
 #m-tape td i { position: absolute; left: 6px; bottom: 3px; height: 3px; max-width: calc(100% - 12px); border-radius: 2px; background: var(--mint); } #m-tape tr.s td i { background: var(--orange); }
 #m-tape tr.enter { animation: slidein .6s; } @keyframes slidein { from { opacity: 0; transform: translateY(-14px); background: rgba(95, 211, 154, .22); } }
-.mark { width: 24px; }
+.mark { width: 24px; } .num { white-space: nowrap; }
 /* ---- checklist ring ---- */
 .ring { position: relative; width: 84px; height: 84px; grid-row: span 3; } .ring svg { transform: rotate(-90deg); } .ring circle { fill: none; stroke: var(--forest-700); stroke-width: 7; }
 .ring .arc { stroke: var(--mint); stroke-dasharray: 1; stroke-linecap: round; transition: stroke-dashoffset 1s; animation: arc 1.2s cubic-bezier(.2,.8,.2,1); } @keyframes arc { from { stroke-dashoffset: 1; } }
 .ring b { position: absolute; inset: 0; display: grid; place-content: center; grid-auto-flow: column; align-items: baseline; font-size: 24px; } .ring small { font-size: 13px; color: var(--moss); }
 /* ---- layout ---- */
 @media (min-width: 1100px) {
-  #mkt, #qnt { grid-template-columns: repeat(3, minmax(0, 1fr)); } #mkt .tall { grid-row: span 2; } #mkt .two { grid-column: span 2; }
+  #mkt, #qnt { grid-template-columns: repeat(3, minmax(0, 1fr)); } #mkt .tall { grid-row: span 2; } #mkt .two, #qnt .two { grid-column: span 2; }
 }
 .tabs { overflow-x: auto; scrollbar-width: none; } .tabs button { white-space: nowrap; } #t-desk::first-letter { text-transform: uppercase; }
 @media (max-width: 640px) { .wide-only { display: none; } .tabs button { flex: 1; padding: 8px 6px; } .coins { grid-template-columns: 1fr 1fr; gap: 8px; } .coin .px { font-size: 18px; } .cdown { margin-left: 0; } section { padding: 14px; } }
@@ -435,6 +435,19 @@ main > section:nth-child(2) { animation-delay: .05s; } main > section:nth-child(
     <div class="kpis" id="q-kpis"></div>
   </section>
 
+  <section class="two">
+    <h2>Wie betaalt ons, en waarom?</h2>
+    <p class="lead">Winst is geld dat een ander laat liggen. Kun je niet zeggen wie, dan heb je geen voordeel maar hoop. De naam is een aanname; pas een bruto resultaat boven 0 met een hoge t-score bewijst hem.</p>
+    <div class="scroll"><table class="cards" id="q-setups"></table></div>
+  </section>
+
+  <section>
+    <h2>Breedte: veel kleine voordelen</h2>
+    <p class="lead">Kwaliteit = voordeel per trade × √(aantal losse trades per jaar), na kosten. Alleen trades die niet samen bewegen tellen mee.</p>
+    <div class="chartbox"><svg id="q-breadth" role="img" aria-label="Kwaliteit van het systeem bij meer trades per jaar"></svg></div>
+    <p class="muted" id="q-proof"></p>
+  </section>
+
   <section class="wide">
     <h2>Resultaat opgeteld en terugval (in R)</h2>
     <p class="lead">Boven: alle trades opgeteld. Onder: hoe ver je onder je hoogste punt zat. Verliesreeksen horen erbij; de vraag is of de lijn op lange termijn stijgt.</p>
@@ -457,6 +470,24 @@ main > section:nth-child(2) { animation-delay: .05s; } main > section:nth-child(
     <h2>Kosten: de stille tegenstander</h2>
     <p class="lead">Dezelfde trades, alleen de rekening verandert. Waar de lijn de nul raakt, is je hele voordeel op aan fees en slippage. Het groene punt ben jij nu.</p>
     <div class="chartbox"><svg id="q-fee" role="img" aria-label="Winst per trade bij oplopende kosten"></svg></div>
+  </section>
+
+  <section>
+    <h2>Sta je nog op verlies na N trades?</h2>
+    <p class="lead">De kans dat je in de min staat, ook als jouw winkans en winst/verlies-verhouding precies zo blijven. Een echt voordeel laat deze balken krimpen; zonder voordeel groeien ze.</p>
+    <div class="chartbox"><svg id="q-down" role="img" aria-label="Kans op verlies na een aantal trades"></svg></div>
+  </section>
+
+  <section>
+    <h2>Hoeveel inzetten? (Kelly)</h2>
+    <p class="lead">Groei van de rekening per inzet. Bij 1× Kelly groei je het snelst, bij de helft houd je 75 % van de groei met een kwart van de schommelingen. Vanaf 2× krimpt de rekening, zelfs mét voordeel.</p>
+    <div class="chartbox"><svg id="q-kelly" role="img" aria-label="Groei van de rekening tegenover de inzet"></svg></div>
+  </section>
+
+  <section>
+    <h2>Elk voordeel dooft uit</h2>
+    <p class="lead">Onderzoek naar 97 signalen: 26 % minder op nieuwe data, 58 % minder zodra het bekend was. Lichte balk = vóór kosten, volle balk = wat er na kosten overblijft. Kosten doven nooit uit.</p>
+    <div class="chartbox"><svg id="q-fade" role="img" aria-label="Winst per trade als het voordeel uitdooft"></svg></div>
   </section>
 
   <section>
@@ -1065,7 +1096,7 @@ function renderQuant(q) {
   $H("q-verdict").html = `<div class="ring" role="img" aria-label="${ok} van ${tot} checks gehaald"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="34"/><circle class="arc" cx="40" cy="40" r="34" pathLength="1" style="stroke-dashoffset:${(1 - ok / tot).toFixed(3)}"/></svg><b>${ok}<small>/${tot}</small></b></div><h3>${q.n === 0 ? "Nog geen trades om door te rekenen" : ok === tot ? "Casino: elke check gehaald" : `Gokker: ${tot - ok} van ${tot} checks nog niet gehaald`}</h3>
     <p>${q.n === 0 ? "De berekeningen verschijnen zodra paper trading trades oplevert." : `Gemiddeld <b>${signed(q.ev_r, 3)} R</b> per trade na kosten over ${q.n} ${esc(q.source)}-trades. Het casino vraagt nooit of de volgende draai wint: het vraagt of de wiskunde klopt over duizend draaien.`}</p>`;
   $H("q-checks").html = q.checklist.map(c => `<div class="check"><span class="mark ${c.pass ? "ok" : "no"}" aria-label="${c.pass ? "gehaald" : "niet gehaald"}">${c.pass ? "✓" : "✗"}</span>
-    <div class="q">${esc(c.q)}<small>regel: ${esc(c.rule)}</small></div><div class="v"><b>${esc(c.value)}</b></div></div>`).join("");
+    <div class="q">${esc(c.q)}<small>regel: ${esc(c.rule)}</small></div><div class="v"><b>${esc(c.value.replace(/[A-Z]+_\w+/g, (k) => SETUP[k] || k))}</b></div></div>`).join("");
   const k = [
     ["Verwachte winst per trade", signed(q.ev_r, 3) + " R", "na fees en slippage · moet boven 0", cls(q.ev_r)],
     ["Winkans", pct(q.win_rate), q.n ? `95 % zeker tussen ${pct(q.ci[0], 0)} en ${pct(q.ci[1], 0)}` : "nog geen trades", ""],
@@ -1078,6 +1109,7 @@ function renderQuant(q) {
   ];
   $H("q-kpis").html = k.map(([l, val, h, c]) => `<div class="kpi"><div class="label">${l}</div><div class="value ${c}" data-roll>${esc(val)}</div><div class="help">${esc(h)}</div></div>`).join("");
   eqChart(q.returns); histChart(q.returns); mcChart(q.monte_carlo); feeChart(q);
+  setupTable(q.setups); breadthChart(q); downChart(q.still_down); kellyChart(q); fadeChart(q.fade);
   $H("q-streak").html = `<thead><tr><th>Risico per trade</th><th>Na 10 verliezen op rij</th></tr></thead><tbody>` + q.streak_cost.map(([r, dd]) =>
     `<tr class="${Math.abs(Number(r) - q.risk * 100) < 1e-9 ? "ours" : ""}"><td>${nl(Number(r), 2)} %${Math.abs(Number(r) - q.risk * 100) < 1e-9 ? " <small>KOLIBRI</small>" : ""}</td><td>−${pct(dd)}</td></tr>`).join("") + "</tbody>";
   $("q-streak-note").textContent = q.n ? `Langste reeks tot nu toe: ${q.longest_streak}. Dagstop na −2 %, weekstop na −5 %: bij 0,25 % per trade zijn dat ongeveer 8 en 20 verliezen.` : "";
@@ -1129,6 +1161,50 @@ function feeChart(q) {  // the guide's "silent opponent": the same strategy, onl
     + pulse(you[0], you[1], "var(--mint)") + `<text x="${f1(you[0] + (end ? -12 : 12))}" y="${f1(you[1] - 10)}" text-anchor="${end ? "end" : "start"}" font-size="11.5" font-weight="700" fill="var(--white)">nu ${signed(q.ev_r, 3)} R</text>`
     + xt.map(v => `<text x="${f1(X(v))}" y="${H - 20}" text-anchor="middle" font-size="11" fill="var(--moss)">${xf(v)}</text>`).join("") + `<text x="${W - P.r}" y="${H - 5}" text-anchor="end" font-size="11" fill="var(--moss)">kosten per trade (R)</text>`,
     { W, H, P, n: N + 1, X: (i) => X(mx * i / N), Y: (i) => Y(gross - mx * i / N), html: (i) => `<b>kosten ${nl(mx * i / N)} R</b><br>dan blijft ${signed(gross - mx * i / N)} R per trade over` });
+}
+
+function setupTable(rows) {
+  $H("q-setups").html = rows.length ? `<thead><tr><th>Strategie</th><th>Wie betaalt</th><th>Trades</th><th>Bruto</th><th>Netto</th><th>t-score</th></tr></thead><tbody>` + rows.map(r =>
+    `<tr><td><b>${esc(SETUP[r.setup] || r.setup || "Onbekend")}</b></td><td class="full" data-label="Wie betaalt">${r.payer ? esc(r.payer) : `<span class="neg">niet te noemen: hoop, geen voordeel</span>`}</td><td data-label="Trades">${nl(r.n, 0)}</td><td data-label="Bruto" class="num ${cls(r.gross_r)}">${signed(r.gross_r)} R</td><td data-label="Netto" class="num ${cls(r.net_r)}">${signed(r.net_r)} R</td><td data-label="t-score">${nl(r.t_score, 1)}</td></tr>`).join("") + "</tbody>" : `<tbody><tr><td class="muted">Nog geen gesloten trades.</td></tr></tbody>`;
+}
+function breadthChart(q) {
+  const H = 220, [svg, W] = frame("q-breadth", H), P = { l: 40, r: 14, t: 18, b: 38 };
+  $("q-proof").textContent = q.years_to_proof != null ? `In dit tempo duurt het nog ongeveer ${q.years_to_proof > 200 ? "honderden" : nl(q.years_to_proof, q.years_to_proof < 10 ? 1 : 0)} jaar aan trades voordat geluk uitgesloten is (t-score ${nl(q.required_t, 1)}).` : q.n ? "Zonder gemeten voordeel helpt meer handelen niet: je verliest alleen sneller." : "";
+  if (!q.per_year) return blank(svg, W, H, "Minstens 5 trades over meer dan één dag nodig");
+  const mx = Math.max(1000, q.per_year * 2), N = 60, at = (n) => q.skill * Math.sqrt(n), lo = Math.min(0, at(mx)), hi = Math.max(0, at(mx)), pad = (hi - lo) * .08 || .1;
+  const X = scale(0, mx, P.l, W - P.r), Y = scale(lo - pad, hi + pad, H - P.b, P.t), tk = ticks(lo, hi, 3), xt = ticks(0, mx, 4), x = X(q.per_year), y = Y(at(q.per_year)), end = x > W * .6;
+  draw(svg, grid(P, W, Y, tk, tickFmt(tk)) + line([...Array(N + 1)].map((_, i) => [X(mx * i / N), Y(at(mx * i / N))]), "var(--orange)") + pulse(x, y, "var(--mint)")
+    + `<text x="${f1(x + (end ? -10 : 10))}" y="${f1(y + (q.skill < 0 ? -12 : 22))}" text-anchor="${end ? "end" : "start"}" font-size="11.5" font-weight="700" fill="var(--white)">nu ${nl(at(q.per_year))}</text>`
+    + xt.map(v => `<text x="${f1(X(v))}" y="${H - 20}" text-anchor="middle" font-size="11" fill="var(--moss)">${nl(v, 0)}</text>`).join("") + `<text x="${W - P.r}" y="${H - 5}" text-anchor="end" font-size="11" fill="var(--moss)">trades per jaar</text>`,
+    { W, H, P, n: N + 1, X: (i) => X(mx * i / N), Y: (i) => Y(at(mx * i / N)), html: (i) => `<b>${nl(mx * i / N, 0)} trades per jaar</b><br>kwaliteit ${nl(at(mx * i / N))}` });
+}
+function downChart(rows) {
+  const H = 250, [svg, W] = frame("q-down", H), P = { l: 46, r: 10, t: 22, b: 38 };
+  if (!rows.length) return blank(svg, W, H, "Minstens 5 trades met winst én verlies nodig");
+  const X = (i) => P.l + (W - P.l - P.r) / rows.length * (i + .5), bw = (W - P.l - P.r) / rows.length * .62, top = Math.max(.6, ...rows.map(r => r[1])) * 1.05, Y = scale(0, top, H - P.b, P.t);
+  draw(svg, grid(P, W, Y, ticks(0, top, 3), (v) => pct(v, 0)) + rows.map(([n, p], i) => `<rect class="grow-up" style="--i:${i * 12}" x="${f1(X(i) - bw / 2)}" y="${f1(Y(p))}" width="${f1(bw)}" height="${f1(Math.max(1, H - P.b - Y(p)))}" rx="4" fill="${p < .1 ? "var(--mint)" : "var(--orange)"}"/>
+    <text x="${f1(X(i))}" y="${f1(Y(p) - 7)}" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--white)">${pct(p, p < .1 ? 1 : 0)}</text><text x="${f1(X(i))}" y="${H - 20}" text-anchor="middle" font-size="11" fill="var(--moss)">${nl(n, 0)}</text>`).join("")
+    + `<text x="${W - P.r}" y="${H - 5}" text-anchor="end" font-size="11" fill="var(--moss)">aantal trades</text>`,
+    { W, H, P, n: rows.length, X, html: (i) => `<b>na ${nl(rows[i][0], 0)} trades</b><br>${pct(rows[i][1])} kans op verlies` });
+}
+function kellyChart(q) {
+  const H = 250, [svg, W] = frame("q-kelly", H), P = { l: 14, r: 14, t: 26, b: 38 }, c = q.kelly_curve;
+  if (!c.length) return blank(svg, W, H, q.n ? "Geen voordeel gemeten: de juiste inzet is 0" : "Nog geen gesloten trades");
+  const mx = c[c.length - 1][0], top = Math.max(...c.map(p => p[1])), lo = Math.min(...c.map(p => p[1]), 0), X = scale(0, mx, P.l, W - P.r), Y = scale(lo, top * 1.05, H - P.b, P.t), at = (m) => c[Math.min(c.length - 1, Math.round(m * 10))][1];
+  const you = q.risk / q.full_kelly, dot = (m, t) => `<circle cx="${f1(X(m))}" cy="${f1(Y(at(m)))}" r="4.5" fill="var(--forest-900)" stroke="var(--white)" stroke-width="2"/><text x="${f1(X(m) + (m === 1 ? 0 : -8))}" y="${f1(Y(at(m)) + (m === 2 ? 18 : -10))}" text-anchor="${m === 1 ? "middle" : "end"}" font-size="11" fill="var(--mist)">${t}</text>`;
+  draw(svg, `<line x1="${P.l}" x2="${W - P.r}" y1="${f1(Y(0))}" y2="${f1(Y(0))}" stroke="var(--mist)" stroke-opacity=".6"/>` + line(c.map(p => [X(p[0]), Y(p[1])]), "var(--orange)") + dot(.5, "½") + dot(1, `1× = ${pct(q.full_kelly)}`) + dot(2, "2×: groei weg")
+    + (you <= mx ? pulse(X(you), Y(at(you)), "var(--mint)") : "") + `<text x="${f1(X(1))}" y="${f1(Y(0) - 12)}" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--white)">KOLIBRI: ${nl(you)}× Kelly${you > mx ? " (te groot)" : ""}</text>`
+    + [0, 1, 2].map(m => `<text x="${f1(X(m))}" y="${H - 20}" text-anchor="${m ? "middle" : "start"}" font-size="11" fill="var(--moss)">${m}×</text>`).join("") + `<text x="${W - P.r}" y="${H - 5}" text-anchor="end" font-size="11" fill="var(--moss)">inzet als veelvoud van Kelly</text>`,
+    { W, H, P, n: c.length, X: (i) => X(c[i][0]), Y: (i) => Y(c[i][1]), html: (i) => `<b>${nl(c[i][0], 1)}× Kelly = ${pct(c[i][0] * q.full_kelly)} per trade</b><br>${nl(c[i][1] / top * 100, 0)} % van de maximale groei` });
+}
+function fadeChart(rows) {
+  const H = 250, [svg, W] = frame("q-fade", H), P = { l: 48, r: 10, t: 22, b: 26 };
+  if (!rows.length) return blank(svg, W, H, "Nog geen gesloten trades");
+  const all = rows.flatMap(r => [r[1], r[2], 0]), a = Math.min(...all), b = Math.max(...all), pad = (b - a) * .14 || .1, Y = scale(a - pad, b + pad, H - P.b, P.t), tk = ticks(a, b), w = (W - P.l - P.r) / rows.length, X = (i) => P.l + w * (i + .5);
+  const bar = (i, v, bw, col, extra) => `<rect class="${v >= 0 ? "grow-up" : "grow-dn"}" style="--i:${i * 15}" x="${f1(X(i) - bw / 2)}" y="${f1(Math.min(Y(v), Y(0)))}" width="${f1(bw)}" height="${f1(Math.max(1, Math.abs(Y(v) - Y(0))))}" rx="4" fill="${col}" ${extra}/>`;
+  draw(svg, grid(P, W, Y, tk, tickFmt(tk)) + rows.map(([name, g, net], i) => bar(i, g, w * .7, "var(--mist)", `fill-opacity=".14" stroke="var(--mist)" stroke-opacity=".5" stroke-dasharray="4 3"`) + bar(i, net, w * .44, net >= 0 ? "var(--mint)" : "var(--orange)", "")
+    + `<text x="${f1(X(i))}" y="${f1(net >= 0 ? Y(net) - 6 : Y(net) + 15)}" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--white)">${signed(net)}</text><text x="${f1(X(i))}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--moss)">${esc(name)}</text>`).join(""),
+    { W, H, P, n: rows.length, X, html: (i) => `<b>${esc(rows[i][0])}</b><br>vóór kosten ${signed(rows[i][1])} R<br>na kosten ${signed(rows[i][2])} R` });
 }
 
 let TAB = "desk";

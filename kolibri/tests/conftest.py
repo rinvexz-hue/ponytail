@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from decimal import Decimal as D
+from pathlib import Path
 
 import pytest
 
@@ -18,8 +19,9 @@ T0 = 1_780_012_800_000  # a UTC midnight
 
 
 @pytest.fixture
-def cfg() -> Config:
-    return load_config()
+def cfg(tmp_path: Path) -> Config:
+    # reports and the idea logbook of a test never land in the real data/ folder
+    return with_overrides(load_config(), {"graduation.report_path": str(tmp_path / "graduation_report.json")})
 
 
 def cheap(cfg: Config, **extra: object) -> Config:

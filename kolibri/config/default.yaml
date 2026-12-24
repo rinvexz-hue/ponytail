@@ -139,11 +139,12 @@ graduation:
   max_fee_ratio: "0.4"
   mc_runs: 1000
   mc_max_dd_pct: "12"
-  min_paper_days: 14
+  min_paper_days: 30             # a month of paper before any real money
   canary_min_paper_trades: 10   # stage 1 "canary": live with tiny orders (execution.canary_notional)
   paper_min_trades: 30          # stage 2 "live": normal sizing
   canary_min_live_trades: 10
   # Luck bar (Harvey, Liu & Zhu 2016): OOS t-score >= max(min_t_score, best t expected from
   # ideas_tested zero-edge strategies). Count honestly: 5 setups x a 27-cell optimizer grid + rebuilds.
   min_t_score: "3.0"
+  # New ideas are counted automatically on top of this (data/ideas.jsonl): leave the number alone.
   ideas_tested: 150

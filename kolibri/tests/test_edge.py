@@ -46,6 +46,34 @@ def test_kelly_streaks_drawdown_correlation() -> None:
     assert [round(edge.effective_bets(5, r), 2) for r in (0, 0.3, 0.6, 0.9)] == [5, 2.27, 1.47, 1.09]
 
 
+def test_half_kelly_keeps_most_growth_and_breadth_adds_up() -> None:
+    payoff = 1.45 / 1.05
+    full = edge.kelly(P, payoff)
+    g = [edge.growth(P, payoff, full * m) for m in (0.25, 0.5, 1, 2, 2.4)]
+    assert g[0] / g[2] == pytest.approx(0.44, abs=0.01) and g[1] / g[2] == pytest.approx(0.75, abs=0.01)
+    assert abs(g[3]) < 0.02 * g[2] and g[4] < 0  # twice Kelly: growth gone; beyond it the account shrinks
+    assert edge.quality(0.03, 250) == pytest.approx(0.47, abs=0.01)
+    assert edge.quality(0.03, 5000) == pytest.approx(2.12, abs=0.01)
+    assert [round(edge.prob_down_after(n, P, WIN, LOSS, COST), 3) for n in (100, 500, 1000, 2000)] == [
+        0.241, 0.082, 0.026, 0.003]
+
+
+def test_every_new_idea_is_logged_once_and_raises_the_bar(cfg: Config) -> None:
+    from kolibri.auditor.ideas import _path, ideas_tested, log_ideas
+    from kolibri.core.config import with_overrides
+
+    base = cfg.graduation.ideas_tested
+    assert ideas_tested(cfg) == base
+    variants = [with_overrides(cfg, {"gates.score_threshold": s}) for s in (60, 61, 62)]
+    for _ in range(2):  # re-running the same ideas is not a new idea
+        log_ideas(cfg, "optimize", [(c, "", []) for c in variants] + [(cfg, "A_pullback", [])])
+    assert ideas_tested(cfg) == base + 4
+    with _path(cfg).open("a") as f:
+        f.write("{damaged\n")
+    assert ideas_tested(cfg) == base + 5  # an unreadable line never lowers the bar
+    assert edge.required_t(ideas_tested(cfg) + 5000) > edge.required_t(ideas_tested(cfg))
+
+
 def test_monte_carlo_bands_are_ordered_and_repeatable() -> None:
     rs = [1.5, -1.05, -1.05, 1.5, -1.05]
     bands = edge.monte_carlo(rs, horizon=50, paths=300)

@@ -60,7 +60,7 @@ def test_build_progress_and_standalone_dashboard(cfg: Config, tmp_path: Path,
     q = p["quant"]  # the casino view of the same 16 paper trades
     assert q["n"] == 16 and q["win_rate"] == 0.5 and q["ev_r"] == pytest.approx(0.1)
     assert q["breakeven"] == pytest.approx(0.2 / 0.6) and len(q["monte_carlo"]) == 100
-    assert len(q["checklist"]) == 8 and q["checklist"][0]["pass"]  # EV > 0
+    assert len(q["checklist"]) == 9 and q["checklist"][0]["pass"]  # EV > 0
     assert not q["checklist"][2]["pass"]  # 16 trades cannot rule out luck (t-score bar)
 
 

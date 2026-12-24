@@ -23,10 +23,11 @@ def test_report_renders_every_section() -> None:
          "gated_trades": 3,
          "by_setup": {"E_gm": {"trades": 40, "gross_r": 0.3, "cost_r": 0.5, "expectancy_r": -0.2, "t_score": -1.1}},
          "gm_raw": {"trades": 75, "gross_r": 0.1, "cost_r": 1.4, "expectancy_r": -1.3, "t_score": -9.0},
-         "optimizer": "Advies: houden.",
+         "optimizer": "Advies: houden.", "ideas": 177,
          "stage": "none", "casino": {"checklist": [{"q": "EV", "pass": False, "value": "−0,2 R", "rule": "> 0"}]}}
     md = render(r)
-    for part in ("**STOP: x**", "| E_gm | 40 | +0,300 R | 0,500 R | −0,200 R | −1,10 |",
+    for part in ("**STOP: x**", "| E_gm | 40 | +0,300 R | 0,500 R | −0,200 R | −1,10 | niet te noemen",
+                 "Geteste ideeën tot nu toe: 177",
                  "75 trades: bruto +0,100 R, kosten 1,400 R, netto −1,300 R", "❌ EV", "Fase: **none**"):
         assert part in md, part
 

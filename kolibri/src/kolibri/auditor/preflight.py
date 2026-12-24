@@ -85,7 +85,7 @@ def checklist(cfg: Config) -> list[tuple[str, list[Item]]]:
     n_paper, paper_days = _journal_trades(paper_db)
     sections.append(("3. Paper trading (oefengeld, echte koersen)", [
         Item(paper_days >= g.min_paper_days, f"paper looptijd: {paper_days:.1f} dagen (minimaal {g.min_paper_days})",
-             "MODE=paper kolibri run   (laat het minstens 2 weken draaien)"),
+             "MODE=paper kolibri run   (laat het minstens een maand draaien)"),
         Item(n_paper >= g.canary_min_paper_trades,
              f"paper trades: {n_paper} (canary vanaf {g.canary_min_paper_trades}, live vanaf {g.paper_min_trades})",
              "laat paper langer draaien"),

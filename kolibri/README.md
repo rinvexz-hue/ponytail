@@ -114,11 +114,13 @@ Two dashboard tabs, same style as the rest (screenshots in `docs/screenshots/mar
   trades for the win-rate band to clear break-even, t-score vs the luck bar, unseen data after the
   AI design cutoff, risk ≤ ½ Kelly, edge survives halving, correlated coins = one bet, code places
   orders), the four numbers, cumulative R + underwater, return histogram, Monte Carlo of the next
-  100 trades, what 10 losses cost per risk level, break-even win rates, recovery after drawdown.
+  100 trades, what 10 losses cost per risk level, break-even win rates, recovery after drawdown, who
+  pays each setup, breadth (skill × √trades a year), chance of still being down after N trades, the
+  Kelly growth curve and the edge after typical decay (−26 % on new data, −58 % once public).
 
 The same rules are enforced, not only displayed (`auditor/edge.py`, every number checked against
 the guide's worked examples in `tests/test_edge.py`):
-graduation adds `oos.t_score` ≥ max(3.0, best t of `ideas_tested` zero-edge ideas),
+graduation adds `oos.t_score` ≥ max(3.0, best t of all ideas tried, counted in `data/ideas.jsonl`),
 `oos.edge_after_haircut_r` > 0 and (live stage) `oos.half_kelly_pct` ≥ risk per trade; the risk
 officer sizes same-direction coins by their effective number of bets n / (1 + (n−1)ρ); drift flags
 a live edge below half the backtest; optimizer holdout and walk-forward refits keep a 1-day gap.
