@@ -129,7 +129,8 @@ class Desk:
             self.j.emit("rejection", ts, c.symbol, setup=c.setup, direction=c.direction.value,
                         gate="8_risk_rate_limit", detail="order budget exhausted", score=intent.score)
             return
-        verdict = self.risk.review(intent, list(self.exe.positions.values()), corr, self.exe.busy(), ts)
+        verdict = self.risk.review(intent, list(self.exe.positions.values()), corr, self.exe.busy(), ts,
+                                   self.exe.free_cash())
         if isinstance(verdict, Rejection):
             self.j.emit("rejection", ts, c.symbol, setup=c.setup, direction=c.direction.value, gate=verdict.gate,
                         detail=verdict.detail, score=verdict.score)

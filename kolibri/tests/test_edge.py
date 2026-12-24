@@ -49,7 +49,7 @@ def test_kelly_streaks_drawdown_correlation() -> None:
 def test_monte_carlo_bands_are_ordered_and_repeatable() -> None:
     rs = [1.5, -1.05, -1.05, 1.5, -1.05]
     bands = edge.monte_carlo(rs, horizon=50, paths=300)
-    assert len(bands) == 50 and all(lo <= mid <= hi for lo, mid, hi in bands)
+    assert len(bands) == 50 and all(list(b) == sorted(b) and len(b) == 5 for b in bands)
     assert bands == edge.monte_carlo(rs, horizon=50, paths=300)  # seeded: same picture every refresh
 
 

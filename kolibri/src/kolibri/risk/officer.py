@@ -149,8 +149,9 @@ class RiskOfficer:
 
     # ---- gates 7 + 8 -----------------------------------------------------------------------
     def review(self, intent: Intent, positions: list[Position], corr: dict[str, float],
-               pending: dict[str, tuple[int, Decimal]], ts: int) -> Approval | Rejection:
-        """`pending`: symbol -> (direction sign, approved risk) of entries not yet (fully) filled."""
+               pending: dict[str, tuple[int, Decimal]], ts: int, cash: Decimal | None = None) -> Approval | Rejection:
+        """`pending`: symbol -> (direction sign, approved risk) of entries not yet (fully) filled.
+        `cash`: quote not claimed by holdings or resting entries; an order beyond it is refused by the venue."""
         c, r, cfg = intent.candidate, self.cfg.risk, self.cfg
 
         def veto(gate: str, detail: str) -> Rejection:
@@ -184,6 +185,8 @@ class RiskOfficer:
         # (risk then lands below 0.25 %, never above). 2 % buffer keeps fees payable.
         gross_open = sum((p.qty * p.entry for p in positions), D0)
         headroom = v.max_leverage * self.equity * Decimal("0.98") - gross_open
+        if cash is not None and v.max_leverage == 1:
+            headroom = min(headroom, cash - self.equity * Decimal("0.02"))
         qty = max(D0, min(qty, floor_to(headroom / c.entry, spec.step)))
         # coins that move together are one bet: same-direction legs may risk r x their effective number
         peers = [(p.symbol, p.open_risk()) for p in positions if p.direction is c.direction]

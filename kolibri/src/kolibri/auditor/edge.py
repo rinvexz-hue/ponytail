@@ -108,8 +108,8 @@ def prob_down_after(n: int, p: float, win: float, loss: float, cost: float) -> f
 
 
 def monte_carlo(rs: Sequence[float], horizon: int = 100, paths: int = 500,
-                seed: int = 7) -> list[tuple[float, float, float]]:
-    """Reshuffle past trade results into `paths` possible futures: 5th / 50th / 95th percentile of
+                seed: int = 7) -> list[tuple[float, ...]]:
+    """Reshuffle past trade results into `paths` possible futures: 5 / 25 / 50 / 75 / 95th percentile of
     the cumulative R after each of the next `horizon` trades."""
     if not rs:
         return []
@@ -123,5 +123,5 @@ def monte_carlo(rs: Sequence[float], horizon: int = 100, paths: int = 500,
     out = []
     for i in range(horizon):
         col = sorted(r[i] for r in runs)
-        out.append((col[int(0.05 * (paths - 1))], col[(paths - 1) // 2], col[int(0.95 * (paths - 1))]))
+        out.append(tuple(round(col[int(q * (paths - 1))], 3) for q in (0.05, 0.25, 0.5, 0.75, 0.95)))
     return out

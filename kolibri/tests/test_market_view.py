@@ -25,7 +25,7 @@ def test_market_view_shapes_and_statistics(cfg: Config) -> None:
             ret = math.sin(i + k * 0.4) * 0.01  # related but not identical paths
             d.engines[s].returns.append(ret)
             px = D(100) * D(repr(1 + ret))
-            d.engines[s].bars.append(Bar(s, ts, ts + 900_000, px, px + 1, px - 1, px, D(10), D(7)))
+            d.engines[s].bars.append(Bar(s, ts, 900_000, px, px + 1, px - 1, px, D(10), D(7)))
     d.books["BTCEUR"] = Book(T0, D("99.9"), D("100.1"), 0.5, 0.5, D(1), D(1),
                              ((D("99.9"), D(2)),), ((D("100.1"), D(3)),))
     m = market_view(d, {"BTCEUR": [(T0, 100.0, 0.5, True)]})

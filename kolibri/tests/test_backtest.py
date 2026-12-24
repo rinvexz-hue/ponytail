@@ -174,3 +174,30 @@ def test_touch_falls_back_to_bar_close_before_first_print(cfg: Config) -> None:
     from kolibri.core.models import Direction
 
     assert desk._touch("XRPEUR", Direction.LONG, D("0.50000")) == D("0.49999")
+
+
+def test_a_random_walk_earns_nothing(cfg: Config) -> None:
+    """The backtester itself: no fees, no drift, so any clear profit would be lookahead or optimistic fills."""
+    import math
+    import random
+    import statistics
+
+    free = {f"symbol_specs.{s}.{k}": "0" for s in cfg.symbols for k in ("spread_bps", "impact_bps")}
+    c = with_overrides(cfg, free | {"venues.kraken.maker_fee": "0", "venues.kraken.taker_fee": "0",
+                                    "strategy.raw_setups": ["E_gm"], "strategy.enabled_setups": ["E_gm"]})
+    rng, bars = random.Random(2), {}
+    for sym in ("BTCEUR", "ETHEUR"):
+        p, out = 1000.0, []
+        for i in range(30 * 1440):
+            xs = [p]
+            for _ in range(4):
+                xs.append(xs[-1] * (1 + rng.gauss(0, 0.0006 / math.sqrt(4))))
+            p = xs[-1]
+            o, h, lo, cl = (D(str(round(x, 2))) for x in (xs[0], max(xs), min(xs), p))
+            out.append(Bar(sym, T0 + i * 60_000, 60_000, o, h, lo, cl, D(10), D(5)))
+        bars[sym] = out
+    r = run(c, bars)
+    rs = [float(t.r) for t in r.trades]
+    assert len(rs) >= 30
+    assert statistics.mean(rs) / statistics.stdev(rs) * math.sqrt(len(rs)) < 2.5
+    assert not [t for t in r.trades if "illegal" in t.exit_reason]  # nor may it trip its own safety

@@ -173,3 +173,14 @@ def test_config_consistency_is_enforced() -> None:
 def test_config_is_frozen() -> None:
     with pytest.raises(ValidationError):
         CFG.risk.risk_per_trade_pct = D("5")  # type: ignore[misc]
+
+
+def test_two_entries_never_need_more_cash_than_there_is() -> None:
+    """Regression: resting entries were not counted, the second fill bounced and the desk killed itself."""
+    r = officer()
+    it = intent(sym="BTCEUR", entry="100", stop="99.9")  # tight stop: size is bounded by cash, not by risk
+    free = r.review(it, [], {}, {}, T0, D("10000"))
+    tight = r.review(it, [], {}, {}, T0, D("1000"))
+    assert isinstance(free, Approval) and isinstance(tight, Approval)
+    assert tight.qty * 100 <= D("800") < free.qty * 100  # 1000 left minus the 2 % fee buffer
+    assert isinstance(r.review(it, [], {}, {}, T0, D("0")), Rejection)

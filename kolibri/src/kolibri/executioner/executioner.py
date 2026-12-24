@@ -105,6 +105,12 @@ class Executioner:
     def busy(self) -> dict[str, tuple[int, Decimal]]:
         return {s: (e.intent.candidate.direction.sign, e.approval.risk_amount) for s, e in self.entries.items()}
 
+    def free_cash(self) -> Decimal:
+        """Quote balance no holding or resting entry order has claimed yet (the venue reserves entries too)."""
+        held = sum((p.direction.sign * p.qty * self.marks.get(s, p.entry) for s, p in self.positions.items()), D0)
+        orders = (self.orders[e.order_id] for e in self.entries.values())
+        return self.equity() - held - sum((o.remaining * (o.price or D0) for o in orders if o.open), D0)
+
     # ---- entries ---------------------------------------------------------------------------
     async def open(self, intent: Intent, approval: Approval, touch: Decimal, now: int) -> None:
         c = intent.candidate
