@@ -80,6 +80,9 @@ kolibri optimize --days 120      # robuuste zoektocht + winkans-kalibratie; lees
 
 ---
 
+> **Geen trades na deze fase?** Zonder gemeten voordeel is de verwachte winst na Kraken-fees negatief en
+> weigert KOLIBRI elke trade. Zegt `research` STOP, begin dan niet aan fase 3: paper trading levert dan niets op.
+
 ## Fase 3 — Paper trading (minimaal 2 weken, liefst 4)
 
 ```bash

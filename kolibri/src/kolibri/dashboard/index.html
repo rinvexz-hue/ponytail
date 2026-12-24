@@ -27,7 +27,7 @@
 body { margin: 0; background: var(--forest-950) radial-gradient(1400px 700px at 15% 0, #123527 0%, transparent 70%) no-repeat;
   color: var(--white); font: 14px/1.5 "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
 header { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
-  padding: 12px 20px; background: rgba(6, 20, 14, .92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--forest-700); }
+  padding: 12px 20px; background: rgba(6, 20, 14, .97); backdrop-filter: blur(8px); border-bottom: 1px solid var(--forest-700); }
 .brand { display: flex; align-items: baseline; gap: 10px; }
 .brand b { font-size: 18px; letter-spacing: .14em; }
 .brand b span { color: var(--orange); }
@@ -175,7 +175,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .ladder .row { position: relative; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 3px 8px; border-radius: 6px; }
 .ladder .row i { position: absolute; inset: 0; border-radius: 4px; opacity: .22; transform-origin: left; transition: transform .7s cubic-bezier(.2,.8,.2,1); }
 .ladder .row.ask i { background: var(--orange); } .ladder .row.bid i { background: var(--mint); }
-.ladder .row span { position: relative; } .ladder .row span:nth-child(n+2) { text-align: right; }
+.ladder .row span { position: relative; } .ladder .row span:nth-of-type(n+2) { text-align: right; }
 .ladder .ask span:first-of-type { color: var(--orange-soft); } .ladder .bid span:first-of-type { color: var(--mint); }
 .ladder .mid { text-align: center; color: var(--mist); font-size: 12px; padding: 5px 0; border-block: 1px dashed var(--forest-700); }
 .ladder .head { color: var(--moss); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
@@ -343,7 +343,7 @@ main > section:nth-child(2) { animation-delay: .05s; } main > section:nth-child(
   <div class="coins" id="m-sym" role="group" aria-label="Kies een munt"></div>
 
   <section class="wide">
-    <h2><span class="m-coin">Koers</span> · koers per 15 minuten</h2>
+    <h2><span><span class="m-coin">Koers</span> per 15 minuten</span></h2>
     <p class="lead">De laatste 24 uur, in dezelfde gesloten candles waarop KOLIBRI beslist. De witte stippellijn is de prijs van dit moment. VWAP = gemiddelde prijs gewogen naar volume sinds 00:00 UTC; de grijze band (Bollinger) is de normale uitslag. Beweeg over de grafiek voor details.</p>
     <div class="toolbar">
       <div class="seg" id="m-style" role="group" aria-label="Candle-stijl"><button aria-pressed="true" data-v="c">Candles</button><button aria-pressed="false" data-v="ha" title="Gemiddelde candles: de trend is rustiger te lezen">Heikin-Ashi</button></div>
@@ -510,7 +510,9 @@ main > section:nth-child(2) { animation-delay: .05s; } main > section:nth-child(
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const nl = (x, d = 2) => (x == null || isNaN(x)) ? "—" : Number(x).toLocaleString("nl-NL", {minimumFractionDigits: d, maximumFractionDigits: d});
+const nl = (x, d = 2) => (x == null || isNaN(x)) ? "—" : Number(x).toLocaleString("nl-NL", {minimumFractionDigits: d, maximumFractionDigits: d}).replace("-", "−");
+// a number exactly as the desk sent it (every decimal kept), written the Dutch way; anything else stays text
+const nlx = (x) => /^-?\d+(\.\d+)?$/.test(String(x)) ? nl(x, (String(x).split(".")[1] || "").length) : esc(String(x ?? "—"));
 const signed = (x, d = 2) => (x == null || isNaN(x)) ? "—" : Math.abs(x) < 0.5 * 10 ** -d ? nl(0, d) : (x > 0 ? "+" : "−") + nl(Math.abs(x), d);
 const cls = (x) => x > 0 ? "pos" : x < 0 ? "neg" : "";
 
@@ -648,8 +650,8 @@ function render(s) {
   $H("pos").html = (s.positions || []).length ? s.positions.map(p => `<tr>
       <td class="head"><b>${esc(p.symbol.replace(QUOTE, ""))}</b></td>
       <td data-label="Richting">${p.direction === "long" ? "Long<small>koop, winst bij stijging</small>" : "Short<small>winst bij daling</small>"}</td>
-      <td data-label="Strategie">${esc(SETUP[p.setup] || p.setup)}</td><td data-label="Aantal">${esc(p.qty)}</td><td data-label="Instapprijs">${esc(p.entry)}</td>
-      <td data-label="Stop-loss">${esc(p.stop)}<small>staat bij de beurs</small></td><td data-label="Huidige prijs">${esc(p.mark)}</td>
+      <td data-label="Strategie">${esc(SETUP[p.setup] || p.setup)}</td><td data-label="Aantal">${nlx(p.qty)}</td><td data-label="Instapprijs">${nlx(p.entry)}</td>
+      <td data-label="Stop-loss">${nlx(p.stop)}<small>staat bij de beurs</small></td><td data-label="Huidige prijs">${nlx(p.mark)}</td>
       <td data-label="Resultaat" class="${cls(p.r)}"><b data-roll>${signed(p.r)} R</b></td>
       <td data-label="Deelwinst">${p.tp1_done ? "Ja<small>stop op instap + kosten</small>" : "Nog niet<small>bij +1R, rest naar 4u-doel</small>"}</td><td data-label="Looptijd">${age(p.age_s)}</td></tr>`).join("")
     : `<tr><td colspan="10" class="muted">Geen open posities. Niet handelen is ook een geldige keuze.</td></tr>`;
@@ -717,7 +719,7 @@ function renderProgress(p) {
   const d = p.direction, v = $("verdict");
   v.className = "wide verdict " + d.level;
   $H("verdict").html = `<div class="big" aria-hidden="true">${ICON[d.level]}</div><h3>${esc(d.title)}</h3>
-    <p>${esc(d.text)} <small class="muted">(gemeten op ${esc(d.source)}-trades${d.note ? " · " + esc(d.note) : ""})</small></p>
+    <p>${esc(d.text.replace(/(\d)\.(\d)/g, "$1,$2").replace(/-(?=\d)/g, "−"))} <small class="muted">(gemeten op ${esc(d.source)}-trades${d.note ? " · " + esc(d.note) : ""})</small></p>
     <p class="next">Fase: <b>${esc(STAGE_NL[p.stage] || p.stage)}</b>${p.fingerprint_ok || p.stage === "geen rapport" ? "" : " · ⚠️ rapport hoort niet bij de huidige config: opnieuw graduate draaien"}
     ${d.level === "warn" || d.level === "bad"
       ? " · Volgende stap: <b>blijf in de huidige fase</b> (niet opschalen of live gaan tot het oordeel weer groen is)"
@@ -747,7 +749,7 @@ function renderProgress(p) {
       const [n, h] = CHECK_NL[c.name] || [c.name, ""], low = c.op === "<=" || c.op === "<";
       return `<div class="meter"><div class="name">${esc(n)}<small>${esc(h)}</small></div>
         <div class="bar2" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(c.progress * 100)}" aria-label="${esc(n)}"><i class="${c.pass ? "full" : ""}" style="width:${Math.max(3, c.progress * 100)}%"></i></div>
-        <div class="val">${c.pass ? "✓ " : ""}${esc(c.value)}<small>${low ? "max" : "min"} ${esc(c.threshold)}</small></div></div>`;
+        <div class="val">${c.pass ? "✓ " : ""}${nlx(c.value)}<small>${low ? "max" : "min"} ${nlx(c.threshold)}</small></div></div>`;
     }).join("");
   }).join("") : `<span class="muted">Nog geen graduatierapport. Draai <code>kolibri graduate --days 120</code> zodra je data hebt (stap 2).</span>`;
 }
@@ -947,7 +949,7 @@ function ladder(book) {
   const sb = bids.reduce((a, b) => a + b[1], 0), sa = asks.reduce((a, b) => a + b[1], 0), share = sb / (sa + sb) * 100;
   $H("m-ladder").html = `<div class="row head"><span>Prijs</span><span>Hoeveelheid</span><span>Opgeteld (${esc(MKT.quote)})</span></div>` + rows(asks, "ask").reverse().join("")
     + `<div class="mid">midden <b data-roll>${fpx(mid)}</b></div>` + rows(bids, "bid").join("")
-    + `<div class="balance" title="Aandeel koop- en verkooporders in de 10 beste prijzen"><i style="width:${share.toFixed(1)}%"></i></div><div class="balance-lbl"><span data-roll>kopers ${nl(share, 0)} %</span><span data-roll>verkopers ${nl(100 - share, 0)} %</span></div>`;
+    + `<div class="balance" title="Aandeel koop- en verkooporders in de 10 beste prijzen"><i style="width:${share.toFixed(1)}%"></i></div><div class="balance-lbl"><span>kopers ${nl(share, 0)} %</span><span>verkopers ${nl(100 - share, 0)} %</span></div>`;
 }
 function depth(book) {
   const H = 210, [svg, W] = frame("m-depth", H), P = { l: 46, r: 12, t: 10, b: 24 };
@@ -1000,10 +1002,10 @@ function volumeProfile(bars) {
     + (Math.abs(yl - yp) > 13 ? `<text x="${P.l - 8}" y="${f1(yl + 4)}" text-anchor="end" font-size="11" font-weight="700" fill="var(--white)">${fpx(last)}</text>` : ""));
 }
 function deltaChart(bars) {  // two panels, one axis each: a shared plot would suggest a scale they do not share
-  const H = 400, [svg, W] = frame("m-delta", H), P = { l: 56, r: 76, t: 24, b: 24 }, cut = 215;
+  const H = 500, [svg, W] = frame("m-delta", H), P = { l: 56, r: 76, t: 24, b: 24 }, cut = 265;
   if (!bars.length) return blank(svg, W, H, "Nog geen candles");
   const d = bars.map(b => b[6]); let c = 0; const cvd = d.map(x => c += x), m = Math.max(...d.map(Math.abs)) || 1, n = d.length, step = (W - P.l - P.r) / n, X = (i) => P.l + step * (i + .5), bw = Math.max(1.5, step * .66);
-  const lo = Math.min(...cvd, 0), hi = Math.max(...cvd, 0) || 1, Y = scale(-m, m, cut - 12, P.t), Z = scale(lo, hi, H - P.b, cut + 26), t1 = ticks(-m, m, 3), t2 = ticks(lo, hi, 3), xy = cvd.map((v, i) => [X(i), Z(v)]), L = xy[n - 1];
+  const lo = Math.min(...cvd, 0), hi = Math.max(...cvd, 0) || 1, Y = scale(-m, m, cut - 12, P.t), Z = scale(lo, hi, H - P.b, cut + 26), t1 = ticks(-m, m, 5), t2 = ticks(lo, hi, 3), xy = cvd.map((v, i) => [X(i), Z(v)]), L = xy[n - 1];
   draw(svg, `<text x="${P.l}" y="13" font-size="11.5" font-weight="700" fill="var(--mist)">per candle</text><text x="${P.l}" y="${cut + 14}" font-size="11.5" font-weight="700" fill="var(--mist)">opgeteld</text>` + grid(P, W, Y, t1, tickFmt(t1))
     + d.map((x, i) => `<rect class="${x >= 0 ? "grow-up" : "grow-dn"}" style="--i:${i}" x="${f1(X(i) - bw / 2)}" y="${f1(Math.min(Y(0), Y(x)))}" width="${f1(bw)}" height="${f1(Math.max(1, Math.abs(Y(x) - Y(0))))}" rx="1.5" fill="${x >= 0 ? "var(--mint)" : "var(--orange)"}"/>`).join("")
     + grid(P, W, Z, t2, tickFmt(t2)) + line(xy, "var(--white)") + pulse(L[0], L[1], "var(--white)") + `<text x="${f1(L[0] + 12)}" y="${f1(L[1] + 4)}" font-size="11.5" font-weight="700" fill="var(--white)">${signed(cvd[n - 1], 1)}</text>` + foot(P, W, H, dhm(bars[0][0]) + " UTC", dhm(bars[n - 1][0]) + " UTC"),
@@ -1070,7 +1072,7 @@ function renderQuant(q) {
     ["Break-even winkans", pct(q.breakeven), "nodig om quitte te spelen met deze winst/verlies-verhouding", q.breakeven != null && q.win_rate > q.breakeven ? "pos" : "neg"],
     ["Gemiddelde winst / verlies", `${signed(q.avg_win_r)} / ${signed(-q.avg_loss_r)} R`, `kosten per trade ${nl(q.cost_r, 3)} R`, ""],
     ["t-score (geluk of kunde)", nl(q.t_score), `lat ${nl(q.required_t, 1)} · hoger = minder kans op toeval`, q.t_score >= q.required_t ? "pos" : "neg"],
-    ["Trades nodig", q.trades_needed == null ? "nooit" : `${q.n} / ${q.trades_needed}`, "tot de hele winkans-band boven break-even ligt", q.trades_needed != null && q.n >= q.trades_needed ? "pos" : "neg"],
+    ["Trades nodig", q.trades_needed == null ? "nooit" : `${nl(q.n, 0)} / ${nl(q.trades_needed, 0)}`, "tot de hele winkans-band boven break-even ligt", q.trades_needed != null && q.n >= q.trades_needed ? "pos" : "neg"],
     ["Inzet vs halve Kelly", `${pct(q.risk, 2)} / ${pct(q.half_kelly, 2)}`, "risico per trade moet onder halve Kelly blijven", q.n && q.risk <= q.half_kelly ? "pos" : "neg"],
     ["Langste verliesreeks", q.longest_streak, q.p_streak10_500 == null ? "—" : `kans op ≥ 10 op rij in 500 trades: ${pct(q.p_streak10_500, 0)}`, ""],
   ];
@@ -1123,7 +1125,7 @@ function feeChart(q) {  // the guide's "silent opponent": the same strategy, onl
   const gross = q.ev_r + q.cost_r, mx = Math.max(q.cost_r * 1.8, gross * 1.4, .1), X = scale(0, mx, P.l, W - P.r), lo = Math.min(gross - mx, 0), hi = Math.max(gross, .02), pad = (hi - lo) * .08, Y = scale(lo - pad, hi + pad, H - P.b, P.t), tk = ticks(lo, hi), xt = ticks(0, mx), xf = tickFmt(xt), N = 60;
   const you = [X(q.cost_r), Y(q.ev_r)], end = X(q.cost_r) > W * .62;
   draw(svg, grid(P, W, Y, tk, tickFmt(tk)) + `<line x1="${P.l}" x2="${W - P.r}" y1="${f1(Y(0))}" y2="${f1(Y(0))}" stroke="var(--mist)" stroke-width="1.5"/>` + line([[X(0), Y(gross)], [X(mx), Y(gross - mx)]], "var(--orange)")
-    + (gross > 0 ? `<circle cx="${f1(X(gross))}" cy="${f1(Y(0))}" r="5" fill="var(--forest-900)" stroke="var(--white)" stroke-width="2"/><text x="${f1(X(gross))}" y="${f1(Y(0) + 20)}" text-anchor="middle" font-size="11" fill="var(--mist)">edge op bij ${nl(gross)} R</text>` : "")
+    + (gross > 0 ? `<circle cx="${f1(X(gross))}" cy="${f1(Y(0))}" r="5" fill="var(--forest-900)" stroke="var(--white)" stroke-width="2"/><text x="${f1(X(gross) - 8)}" y="${f1(Y(0) + 20)}" text-anchor="end" font-size="11" fill="var(--mist)">edge op bij ${nl(gross)} R</text>` : "")
     + pulse(you[0], you[1], "var(--mint)") + `<text x="${f1(you[0] + (end ? -12 : 12))}" y="${f1(you[1] - 10)}" text-anchor="${end ? "end" : "start"}" font-size="11.5" font-weight="700" fill="var(--white)">nu ${signed(q.ev_r, 3)} R</text>`
     + xt.map(v => `<text x="${f1(X(v))}" y="${H - 20}" text-anchor="middle" font-size="11" fill="var(--moss)">${xf(v)}</text>`).join("") + `<text x="${W - P.r}" y="${H - 5}" text-anchor="end" font-size="11" fill="var(--moss)">kosten per trade (R)</text>`,
     { W, H, P, n: N + 1, X: (i) => X(mx * i / N), Y: (i) => Y(gross - mx * i / N), html: (i) => `<b>kosten ${nl(mx * i / N)} R</b><br>dan blijft ${signed(gross - mx * i / N)} R per trade over` });
@@ -1142,7 +1144,7 @@ function showTab(t) {
 for (const t of ["desk", "mkt", "qnt", "prog"]) $("t-" + t).onclick = () => { showTab(t); scrollTo({ top: 0 }); };
 let rsz; addEventListener("resize", () => { clearTimeout(rsz); rsz = setTimeout(() => { sticky(); showTab(TAB); }, 150); });
 function sticky() {  // phone: only the tab bar stays in view while scrolling, the rest of the header scrolls away
-  const h = document.querySelector("header"); h.style.top = innerWidth <= 640 ? h.querySelector(".tabs").offsetHeight + 8 - h.offsetHeight + "px" : "0";
+  const h = document.querySelector("header"); h.style.top = innerWidth <= 640 ? h.querySelector(".tabs").offsetHeight + 18 - h.offsetHeight + "px" : "0";
 }
 new ResizeObserver(sticky).observe(document.querySelector("header"));
 

@@ -13,6 +13,9 @@ graduation pipeline exists precisely because they may not survive costs.
 - Expected-R uses a win probability per setup. Until `kolibri optimize` has ≥ 30 trades for a
   setup it stays the hand-set prior (50 % + 1 %/score point); with data it is calibrated from
   research trades and shrunk toward 50 %. Calibration on a short history is still noisy.
+- **An uncalibrated setup does not trade at Kraken's entry fees**: the default win chance is worth less
+  than the costs. Zero trades is then the correct outcome, not a fault. Only a measured edge
+  (`kolibri research`, then `kolibri optimize --apply`) changes that.
 - `kolibri optimize` searches only 3 parameters on a coarse grid, by design. It cannot find an edge
   that is not there; its main job is to avoid fooling you.
 - Canary stage uses tiny real orders: it proves execution, not profitability. Few canary trades
@@ -32,6 +35,8 @@ graduation pipeline exists precisely because they may not survive costs.
   period selection bias is on you: include crashes and chop.
 - Relative-volume uses a 20-day same-minute baseline once ≥ 5 samples exist, else a 60-bar
   fallback; short histories see the fallback.
+
+- After a stop that needs a manual resume, the backtest assumes you resume at the next UTC week.
 
 ## Execution / venue
 - The live Kraken adapter has **not** been exercised against the venue (no network in the build

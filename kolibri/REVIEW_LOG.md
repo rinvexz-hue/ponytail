@@ -136,6 +136,12 @@ Synthetic 30-day backtest, `E_gm` raw (random-walk data, no edge by construction
 | 69 | Monitoring | drift only flagged live expectancy 0.15R below backtest | also flags a live edge below half the backtest | `test_drift_flags_live_worse_than_backtest` |
 | 70 | UI | progress-tab steps overflowed a phone by 57 px on long check texts; header chips stayed "—" outside the desk tab | `min-width: 0` + wrapping; header chips refreshed on every tab | headless Chromium 390 px: no horizontal scroll on all four tabs, no console errors |
 | 71 | UI | derivatives / on-chain panels from other desks would show data that is not ours (Kraken spot has none of it) | deliberately absent, explained on the Markt tab | — |
+| 72 | Analyst | **expected R priced every target with the hit chance of a 1R target**, so a trade costing 2.25R with a 42R target scored +9.8R and passed the gate | a target t R away is hit with chance 2p/(1+t), so gross is always 2p − 1; `exp_r = 2p − 1 − cost` | `test_a_far_target_does_not_make_a_trade_look_better` |
+| 73 | Optimizer | calibration measured net R of trades the gate had already picked | runs without the expected-R gate and calibrates on gross R | `test_calibration_measures_the_gross_edge` |
+| 74 | Backtest | a weekly/drawdown stop ended the run (nobody presses resume): losing setups looked like "too few trades" | re-armed at the next UTC week, counted in `manual_rearms` | `test_backtest_resumes_after_a_manual_stop` |
+| 75 | Risk | cash claimed by resting entries was not counted; the second fill bounced (`acked -> rejected`) and the desk killed itself | size is capped by `Executioner.free_cash()` | `test_two_entries_never_need_more_cash_than_there_is` |
+| 76 | Backtest | never checked against pure chance | driftless random walk, no fees: 4 seeds, 668 trades, t between −1.1 and +0.6 (no lookahead profit) | `test_a_random_walk_earns_nothing` |
+| 77 | UI | delta chart had two y-scales in one plot; VWAP ran through midnight; tooltips vanished every 2 s; decimal points and commas mixed | two panels; VWAP restarts at 00:00 UTC; DOM patching instead of redraw; one Dutch number format | headless Chromium, 4 tabs × 2 widths: no errors, no overflow, tooltip survives a refresh |
 
 Every formula is checked against the guide's worked numbers: EV +7.50, break-even 42 %, win-rate band
 31–59 % at 50 trades, 1 057 trades to clear break-even, 50.4 % still down after 10 trades, Kelly 5.2 %
