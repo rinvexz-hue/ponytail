@@ -1,0 +1,20 @@
+<style>
+  label[for="tok"], #tok { display: none; }
+  #demo-note { padding: 8px 20px; background: var(--orange); color: #04140d; font-size: 13.5px; font-weight: 600; text-align: center; }
+  #demo-ask { max-width: 420px; padding: 22px; border: 1px solid var(--forest-500); border-radius: 14px; background: var(--forest-900); color: var(--white); font: inherit; }
+  #demo-ask::backdrop { background: rgba(0, 0, 0, .65); }
+  #demo-ask form { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+</style>
+<dialog id="demo-ask" aria-labelledby="demo-q"><div id="demo-q"></div><form method="dialog"><button value="">Annuleren</button><button value="ja" class="warn">Ja, doorgaan</button></form></dialog>
+<script>
+  // Same buttons, but with an in-page question: some viewers block confirm().
+  act = async (path, question, done) => {
+    if (question) {
+      const d = $("demo-ask"); $("demo-q").textContent = question; d.returnValue = ""; d.showModal();
+      await new Promise(r => d.addEventListener("close", r, { once: true }));
+      if (d.returnValue !== "ja") return;
+    }
+    await fetch(path); await refreshHeader(); if (TAB === "desk") await refresh(); $("msg").textContent = done;
+  };
+  $("tok").value = "demo"; refreshHeader(); showTab(TAB);
+</script>
