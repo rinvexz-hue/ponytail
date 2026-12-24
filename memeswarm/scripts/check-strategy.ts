@@ -2,8 +2,9 @@
 // No framework, no network: npm run check
 
 import assert from 'node:assert/strict'
-import { HOUR, applyBar, buyUnits, examStats, liveExit, openTrade, readSignal, replay, riskGate, sellProceeds, signalOk } from '../src/strategy'
+import { HOUR, applyBar, buyUnits, examStats, liveExit, openTrade, readSignal, replay, riskGate, sellProceeds, signalOk, ticketFor } from '../src/strategy'
 import type { Bar, ClosedTrade } from '../src/strategy'
+import { RULES } from '../src/tuning'
 import { contractProblems, parseBars, parseBtcChange, parsePools, parseQuotes } from '../src/lib/marketData'
 
 const bar = (h: number, close: number, o: Partial<Bar> = {}): Bar => ({ time: h * HOUR, open: close, high: close, low: close, close, volume: 10_000, ...o })
@@ -76,11 +77,24 @@ const wave = (after: Bar[] = []): Bar[] => [
   assert.match(riskGate([loss(1, -500), loss(50, -500)], 4000, 80 * HOUR).blocked!, /week stop/)
 }
 
+// --- size: everything open together stays a 10% bet ---
+near(ticketFor(5000, 1e6, 1) * RULES.maxOpen, 500)
+near(ticketFor(1e6, 50_000, 1), 500) // never above 1% of the pool
+
 // --- exam ---
 {
   const s = examStats([{ symbol: 'A', closedAt: 0, pnl: 50, pnlPct: 50 }, ...[1, 2, 3, 4].map((i) => ({ symbol: 'B', closedAt: i, pnl: -10, pnlPct: -10 }))])
   near(s.avgPct, 2)
   near(s.avgWithoutBestPct, -10) // one lucky trade must not pass for an edge
+  near(s.breakEvenPct!, 100 / 6) // wins of 50 against losses of 10
+
+  const run = (n: number, win: number, loss: number) =>
+    examStats(Array.from({ length: n }, (_, i) => ({ symbol: 'A', closedAt: i, pnl: i % 2 ? win : -loss, pnlPct: i % 2 ? win : -loss })))
+  const lucky = run(30, 40, 30) // +5% a trade on average, but far too noisy
+  assert.ok(lucky.avgPct > 0 && !lucky.passed && lucky.avgPct - lucky.marginPct < 0, 'a profit within the noise is no pass')
+  assert.ok(!run(lucky.needed! - 20, 40, 30).passed && run(lucky.needed! + 20, 40, 30).passed, `passes around the predicted ${lucky.needed} trades`)
+  assert.ok(!run(28, 40, 1).passed, 'never under 30 trades')
+  assert.deepEqual([run(40, 30, 40).passed, run(40, 30, 40).needed], [false, null], 'losing rules get no finish line')
 }
 
 // --- replay ---

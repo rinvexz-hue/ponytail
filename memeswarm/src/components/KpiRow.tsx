@@ -53,8 +53,8 @@ export function KpiRow() {
             format={(v) => formatPct(v, 1)}
             className={'font-mono text-xs font-semibold ' + (kpis.totalPnl >= 0 ? 'text-profit' : 'text-loss')}
           />
-          {exam.n < exam.needed && (
-            <span className="font-mono text-[9px] text-amber-soft">{exam.n} trades, says nothing yet</span>
+          {!exam.passed && (
+            <span className="font-mono text-[9px] text-amber-soft">{exam.n} trades, proves nothing yet</span>
           )}
         </div>
         <Sparkline data={kpis.pnlSeries} color={pnlColor} />
@@ -77,7 +77,7 @@ export function KpiRow() {
         label="HIT RATE"
         sub={
           <span className="font-mono text-[10px] text-slate-500">
-            {exam.wins}W / {exam.n - exam.wins}L
+            {exam.wins}W / {exam.n - exam.wins}L{exam.breakEvenPct !== null && ` · needs ${exam.breakEvenPct.toFixed(0)}% to break even`}
           </span>
         }
       >

@@ -233,14 +233,22 @@ export function examStats(trades: ClosedTrade[]): ExamStats {
   const avg = mean(pct)
   const sd = n > 1 ? stdDev(pct) * Math.sqrt(n / (n - 1)) : 0
   const sum = (sign: 1 | -1) => trades.reduce((s, t) => s + Math.max(0, sign * t.pnl), 0)
+  const tStat = sd > 0 ? avg / (sd / Math.sqrt(n)) : 0
+  const avgWithoutBestPct = n > 1 ? (avg * n - Math.max(...pct)) / (n - 1) : 0
+  const avgWin = mean(pct.filter((p) => p > 0))
+  const avgLoss = -mean(pct.filter((p) => p <= 0))
   return {
     n,
-    needed: RULES.examTrades,
+    // t grows with the square root of the number of trades
+    needed: n < RULES.examTrades ? RULES.examTrades : tStat > 0 ? Math.max(RULES.examTrades, Math.ceil(n * (RULES.examT / tStat) ** 2)) : null,
+    passed: n >= RULES.examTrades && tStat >= RULES.examT && avgWithoutBestPct > 0,
     wins: trades.filter((t) => t.pnl > 0).length,
     avgPct: avg,
-    avgWithoutBestPct: n > 1 ? (avg * n - Math.max(...pct)) / (n - 1) : 0,
+    avgWithoutBestPct,
+    marginPct: n > 1 ? (2 * sd) / Math.sqrt(n) : 0,
+    breakEvenPct: avgWin > 0 && avgLoss > 0 ? (avgLoss / (avgWin + avgLoss)) * 100 : null,
     profitFactor: sum(-1) > 0 ? sum(1) / sum(-1) : sum(1) > 0 ? Infinity : 0,
-    tStat: sd > 0 ? avg / (sd / Math.sqrt(n)) : 0,
+    tStat,
   }
 }
 

@@ -87,10 +87,13 @@ export interface KpiState {
 // The forward test: what the rules did on coins they had not seen yet.
 export interface ExamStats {
   n: number
-  needed: number
+  needed: number | null // trades needed for a verdict at the current pace; null when it isn't heading for a pass
+  passed: boolean
   wins: number
   avgPct: number // average P&L per trade, % of the ticket, after costs
   avgWithoutBestPct: number
+  marginPct: number // the true average sits within avgPct ± this, 95% sure
+  breakEvenPct: number | null // win rate at which these wins and losses cancel out
   profitFactor: number
   tStat: number
 }

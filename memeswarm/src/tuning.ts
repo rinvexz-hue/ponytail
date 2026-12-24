@@ -40,7 +40,10 @@ export const RULES = {
   maxHoldH: 48,
 
   // Size and containment
-  ticketPct: 10, // of equity
+  // Two open pump.fun coins fall together, so size them as one 10% bet. Ten
+  // average losses in a row then cost about 14%, and the smaller order moves
+  // the price half as much.
+  ticketPct: 5, // of equity
   maxPoolPct: 1, // ticket never above this share of the pool's liquidity
   maxOpen: 2,
   dayStopPct: 10,
@@ -50,7 +53,10 @@ export const RULES = {
   halfSizeTrades: 10, // after a loss streak
 
   // Forward exam
-  examTrades: 30,
+  // Rules without any edge show a profit after 30 trades about 3 times in 10.
+  // At a t-statistic of 3 that falls under 1%, even when checked after every trade.
+  examTrades: 30, // at least
+  examT: 3,
 } as const
 
 // PumpSwap's fee falls from 1.25% to 0.30% per side as market cap grows.
