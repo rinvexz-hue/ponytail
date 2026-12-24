@@ -83,7 +83,7 @@ class SwarmEngine {
   private ready = false
   private nextCloseAt = hourStart(Date.now()) + HOUR
   private progress: { done: number; total: number } | null = null
-  private lastDecision = 'listing pump.fun coins…'
+  private lastDecision = 'The desk is already running in another tab. This one takes over when that tab closes.'
 
   // Live quotes
   private quotes = new Map<string, Quote>()
@@ -111,6 +111,10 @@ class SwarmEngine {
   private lastPersistAt = 0
 
   constructor() {
+    this.load()
+  }
+
+  private load() {
     const saved = loadPersistedState()
     if (saved) {
       this.equity = saved.equity
@@ -133,10 +137,20 @@ class SwarmEngine {
     this.eventListeners.add(onEvent)
     if (this.started) return
     this.started = true
-    setInterval(() => this.tick(), TICK_MS)
-    this.pollLoop()
-    this.roundLoop()
-    window.addEventListener('pagehide', () => this.persist())
+    // One desk per browser: two tabs would trade twice, overwrite each other's
+    // balance and share one rate limit. A second tab waits, and takes over
+    // with the latest saved state when the first one closes.
+    const run = () => {
+      this.load()
+      this.lastDecision = 'listing pump.fun coins…'
+      setInterval(() => this.tick(), TICK_MS)
+      this.pollLoop()
+      this.roundLoop()
+      window.addEventListener('pagehide', () => this.persist())
+      return new Promise<void>(() => undefined) // keeps the lock until the tab closes
+    }
+    if (navigator.locks) navigator.locks.request('packhunt-desk', run)
+    else run()
   }
 
   private persist() {
@@ -384,6 +398,7 @@ class SwarmEngine {
       this.positions = this.positions.filter((x) => x !== p)
       this.liquiditySeen.delete(p.mint)
       this.trades.push({ symbol: p.symbol, closedAt: at, pnl: p.realized, pnlPct: (p.realized / p.fullTicket) * 100 })
+      this.trades.sort((a, b) => a.closedAt - b.closedAt) // exits caught up after a gap arrive per coin, not in order
     }
     this.emit(pnl > 0 ? { type: 'profit', agentId: 'exit', pnl } : { type: 'loss', agentId: 'exit', pnl })
     if (this.equity > this.peakEquity) {
