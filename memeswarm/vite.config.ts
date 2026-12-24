@@ -8,6 +8,7 @@ const via = (host: string, target: string) => ({
 
 export default defineConfig({
   plugins: [react()],
+  envPrefix: ['VITE_', 'VERCEL_GIT_COMMIT_SHA'], // the header shows which version is live
   server: {
     port: 5173,
     proxy: {

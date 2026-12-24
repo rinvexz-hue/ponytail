@@ -35,7 +35,7 @@ export function Header() {
             </span>
           </div>
           <p className="font-mono text-[11px] tracking-wide text-slate-500">
-            PUMP.FUN PAPER TRADING FLOOR · {AGENT_IDS.length} AGENTS
+            PUMP.FUN PAPER TRADING FLOOR · {AGENT_IDS.length} AGENTS · {import.meta.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 7) ?? 'LOCAL'}
           </p>
         </div>
       </div>
