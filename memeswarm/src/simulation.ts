@@ -54,7 +54,8 @@ const POLL_GAP_MS = 5 * 60_000 // longer without quotes (sleep, closed tab) mean
 const CLOSE_GRACE_MS = 60_000 // let the last candle settle before reading it
 const LIST_LEAD_MS = 3 * 60_000 // the pool list takes up to 10 calls: read it before the close
 const RETRY_MS = 60_000
-const MAX_CANDLE_COINS = 40 // 40 calls of 13s fit inside RULES.entryWindowMs
+const LATE_CANDLE_MS = 30_000 // wait before looking again for a candle that isn't published yet
+const MAX_CANDLE_COINS = 40 // 40 calls at the slowest pace (13s) fit inside RULES.entryWindowMs
 const CONTRACT_TTL_MS = HOUR
 const ACTIVE_MS = 3500 // how long an agent shows as busy after doing something
 const CANDLE_COUNT = 24
@@ -66,6 +67,7 @@ const hourStart = (t: number) => Math.floor(t / HOUR) * HOUR
 interface Coin extends Pool {
   bars: Bar[]
   contract: { problems: string[] | null; at: number } // problems null: not read
+  judgedHour: number // open time of the last closed hour this coin was judged on
 }
 
 class SwarmEngine {
@@ -81,6 +83,7 @@ class SwarmEngine {
   private coins = new Map<string, Coin>() // by mint; keeps candles between rounds
   private btc = new Map<number, number>()
   private ready = false
+  private notes: string[] = [] // what this round's signals led to
   private nextCloseAt = hourStart(Date.now()) + HOUR
   private progress: { done: number; total: number } | null = null
   private lastDecision = 'The desk is already running in another tab. This one takes over when that tab closes.'
@@ -181,12 +184,18 @@ class SwarmEngine {
   private async roundLoop() {
     for (let first = true; ; ) {
       try {
-        await this.listPools()
+        this.notes = []
+        await this.listPools(first)
         if (!first) await sleep(this.nextCloseAt + CLOSE_GRACE_MS - Date.now())
         // Fixed before reading: if reading runs past the next close, the next
         // round starts right away instead of skipping that hour.
         this.nextCloseAt = hourStart(Date.now()) + HOUR
         await this.readRound()
+        this.ready = true
+        if (this.notes.length === 0) {
+          this.lastDecision = this.whyNothing()
+          this.addLog('sniper', 'SKIP', '—', this.lastDecision)
+        }
         first = false
         this.scanProblem = undefined
         await sleep(this.nextCloseAt - LIST_LEAD_MS - Date.now())
@@ -199,10 +208,15 @@ class SwarmEngine {
     }
   }
 
-  private async listPools() {
+  private async listPools(first: boolean) {
     this.work('scout', 'SCANNING', 10 * 60_000)
-    const pools = await fetchPumpPools((soFar) => {
-      if (!this.ready) this.adopt(soFar) // first visit: show coins right away
+    // Just opened: judge each page's coins before listing the next page.
+    // Later rounds list ahead of the hourly close, so there is nothing to read yet.
+    const pools = await fetchPumpPools(async (soFar) => {
+      if (!first) return
+      this.adopt(soFar)
+      await this.readRound()
+      if (this.notes.length === 0) this.lastDecision = `${soFar.length} pump.fun coins found, looking for more…`
     })
     if (pools.length === 0) throw new Error('no pump.fun pools in the list')
     this.adopt(pools)
@@ -230,53 +244,54 @@ class SwarmEngine {
 
   private track(p: Pool): Coin {
     const known = this.coins.get(p.mint)
-    const coin: Coin = { ...p, bars: known?.address === p.address ? known.bars : [], contract: known?.contract ?? { problems: null, at: 0 } }
+    const coin: Coin = { ...p, bars: known?.address === p.address ? known.bars : [], contract: known?.contract ?? { problems: null, at: 0 }, judgedHour: known?.judgedHour ?? 0 }
     this.coins.set(p.mint, coin)
     return coin
   }
 
+  // Reads and judges every coin that wasn't yet judged on the last closed hour.
   private async readRound() {
-    this.work('sentiment', 'EXECUTING')
-    this.btc = await fetchBtcChange().catch(() => this.btc) // old map lacks this hour, which means no entries; exits go on
     const lastHour = hourStart(Date.now()) - HOUR
-    const btcNow = this.btc.get(lastHour)
-    if (btcNow !== undefined) this.read('sentiment', btcNow)
-    this.addLog('sentiment', 'CHECK', 'BTC', btcNow === undefined ? 'no BTC candle from Kraken: no entries this hour' : `${btcNow.toFixed(2)}% in the last closed hour (Kraken)`)
+    if (!this.btc.has(lastHour)) {
+      this.work('sentiment', 'EXECUTING')
+      this.btc = await fetchBtcChange().catch(() => this.btc) // old map lacks this hour, which means no entries; exits go on
+      const btcNow = this.btc.get(lastHour)
+      if (btcNow !== undefined) this.read('sentiment', btcNow)
+      this.addLog('sentiment', 'CHECK', 'BTC', btcNow === undefined ? 'no BTC candle from Kraken: no entries this hour' : `${btcNow.toFixed(2)}% in the last closed hour (Kraken)`)
+    }
 
     // Coins in the book first: their exits matter more than new entries.
-    const queue = [...new Set([...this.positions.map((p) => this.heldCoin(p)), ...this.candidates])]
-    this.lastDecision = 'judging each coin as its candles come in'
+    const queue = [...new Set([...this.positions.map((p) => this.heldCoin(p)), ...this.candidates])].filter((c) => c.judgedHour !== lastHour)
+    if (this.notes.length === 0) this.lastDecision = 'judging each coin as its candles come in'
     const retried = new Set<Coin>()
-    const notes: string[] = []
+    const failed: Coin[] = []
     let read = 0
     let done = 0
     for (const coin of queue) {
       this.progress = { done, total: queue.length }
+      if (retried.size > 0 && coin === [...retried][0]) await sleep(LATE_CANDLE_MS)
       try {
         await this.readBars(coin)
         read += 1
-        if (coin.bars.length > 0 && coin.bars[coin.bars.length - 1].time < lastHour && !retried.has(coin)) {
+        const late = coin.bars.length > 0 && coin.bars[coin.bars.length - 1].time < lastHour
+        if (late && !retried.has(coin) && Date.now() - lastHour - HOUR < RULES.entryWindowMs) {
           retried.add(coin)
           queue.push(coin) // the last hour isn't published yet: look again at the end
-        }
+        } else coin.judgedHour = lastHour
         const note = this.candidates.includes(coin) ? await this.judge(coin) : null
         if (note) {
-          notes.push(note)
-          this.lastDecision = notes.join(', ')
+          this.notes.push(note)
+          this.lastDecision = this.notes.join(', ')
         }
       } catch {
-        // this coin keeps its old candles, which are too old to trade on
+        failed.push(coin) // keeps its old candles, which are too old to trade on
       }
       done += 1
       if (read === 0 && done >= 3) throw new Error('candles unavailable')
       this.work('scout', 'EXECUTING')
     }
+    for (const coin of failed) coin.judgedHour = lastHour // next try after the next close
     this.progress = null
-    this.ready = true
-    if (notes.length === 0) {
-      this.lastDecision = this.whyNothing()
-      this.addLog('sniper', 'SKIP', '—', this.lastDecision)
-    }
   }
 
   private heldCoin(p: HeldCoin): Coin {
@@ -422,7 +437,10 @@ class SwarmEngine {
 
   private async poll() {
     const watch = [...this.positions.map((p) => ({ address: p.pool, mint: p.mint })), ...this.candidates.filter((c) => !this.positions.some((p) => p.mint === c.mint))]
-    if (watch.length === 0) return
+    if (watch.length === 0) {
+      this.lastPollAt = Date.now() // nothing held, so nothing was missed
+      return
+    }
     const fresh = await fetchQuotes(watch)
     if (fresh.size === 0) throw new Error('DexScreener returned no prices')
     for (const [mint, q] of fresh) this.quotes.set(mint, q)

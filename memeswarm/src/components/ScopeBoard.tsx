@@ -53,7 +53,7 @@ export function ScopeBoard() {
           </span>
         </span>
         {scan.progress && (
-          <span className="shrink-0 text-amber-soft" title="The free data source allows about 5 calls a minute, so each coin takes 13 seconds.">
+          <span className="shrink-0 text-amber-soft" title="The free data source limits calls: a coin takes 2 seconds, or up to 13 when it is busy.">
             reading candles {scan.progress.done}/{scan.progress.total}
           </span>
         )}

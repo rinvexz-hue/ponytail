@@ -9,7 +9,7 @@
 // anything incomplete, and callers treat null as "no".
 
 import { RULES } from '../tuning'
-import { sleep } from './math'
+import { clamp, sleep } from './math'
 import { HOUR } from '../strategy'
 import type { Bar } from '../strategy'
 
@@ -35,7 +35,10 @@ class HttpError extends Error {
 
 async function getJson(host: keyof typeof HOSTS, path: string): Promise<any> {
   const get = (base: string) => fetch(base + path, { signal: AbortSignal.timeout(20_000) })
-  const res = await get(HOSTS[host]).catch(() => get(`/x/${host}`))
+  const res = await get(HOSTS[host]).catch(() => {
+    if (host === 'gecko') slowDown() // a browser can't tell a refused call from a broken one
+    return get(`/x/${host}`)
+  })
   if (!res.ok) throw new HttpError(host, res.status)
   return res.json().catch(() => {
     throw new Error(`${host}: unreadable answer`)
@@ -44,20 +47,24 @@ async function getJson(host: keyof typeof HOSTS, path: string): Promise<any> {
 
 // ---------- GeckoTerminal ----------
 
-// Keyless access is about 5 calls a minute per IP. Every call queues here.
-const GECKO_GAP_MS = 13_000
+// Every call queues here. The documented limit is 30 calls a minute, but other
+// pages of theirs say 10: start near the first, slow down when refused.
+const GECKO_MAX_GAP_MS = 13_000
 const GECKO_BACKOFF_MS = 60_000
+let geckoGap = 2_200
+const slowDown = () => (geckoGap = clamp(geckoGap * 2, 6_500, GECKO_MAX_GAP_MS))
 let geckoQueue: Promise<unknown> = Promise.resolve()
 let geckoLastCall = 0
 
 function gecko(path: string): Promise<any> {
   const run = geckoQueue.then(async () => {
-    await sleep(geckoLastCall + GECKO_GAP_MS - Date.now())
+    await sleep(geckoLastCall + geckoGap - Date.now())
     geckoLastCall = Date.now()
     try {
       return await getJson('gecko', `/api/v2/networks/solana${path}`)
     } catch (e) {
       if (!(e instanceof HttpError && e.status === 429)) throw e
+      slowDown()
       await sleep(GECKO_BACKOFF_MS)
       geckoLastCall = Date.now()
       return getJson('gecko', `/api/v2/networks/solana${path}`)
@@ -108,9 +115,9 @@ export function parsePools(json: any): Pool[] {
 const MAX_PAGES = 10
 
 // Highest 24h volume first, stopping once a page falls under the volume rule.
-// Ten throttled pages take two minutes, so each page is handed over as it
-// arrives.
-export async function fetchPumpPools(onPage: (soFar: Pool[]) => void): Promise<Pool[]> {
+// Each page is handed over as it arrives; the next one waits until onPage is
+// done with it.
+export async function fetchPumpPools(onPage: (soFar: Pool[]) => Promise<void>): Promise<Pool[]> {
   const byMint = new Map<string, Pool>()
   for (let page = 1; page <= MAX_PAGES; page++) {
     let json: any
@@ -124,7 +131,7 @@ export async function fetchPumpPools(onPage: (soFar: Pool[]) => void): Promise<P
       const known = byMint.get(p.mint)
       if (!known || p.liquidity > known.liquidity) byMint.set(p.mint, p) // one pool per coin: the deepest
     }
-    onPage([...byMint.values()])
+    await onPage([...byMint.values()])
     const rows: any[] = Array.isArray(json?.data) ? json.data : []
     if (rows.length === 0 || num(rows[rows.length - 1]?.attributes?.volume_usd?.h24) < RULES.minVolume24hUsd) break
   }
