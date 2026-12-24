@@ -63,7 +63,7 @@ gates:
     book: 15
     cross: 15
     deriv: 5
-  win_prob_prior: "0.5"         # prior per-trade hit rate for expected-R; replace with journal stats
+  win_prob_prior: "0.5"         # chance to reach +1R before the stop; 0.5 = no edge (kolibri optimize measures it)
   win_prob_per_score_pt: "0.01"    # score 85 -> p=0.65; calibrate from journal stats after paper
 
 regime:

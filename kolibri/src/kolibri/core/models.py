@@ -270,6 +270,11 @@ class ClosedTrade:
     exit_reason: str
     equity_before: Decimal
 
+    @property
+    def cost_r(self) -> float:
+        """Fees as a multiple of the risk taken; r + cost_r is the gross result."""
+        return float(self.fees * self.r / self.pnl) if self.pnl and self.r else 0.0
+
 
 class InconsistencyError(RuntimeError):
     """Anything that should never happen. The desk answers with flatten + halt + alert."""

@@ -23,12 +23,16 @@ def _dicts(trades: list[ClosedTrade]) -> list[dict[str, Any]]:
              "closed_ts": t.closed_ts} for t in trades]
 
 
+def score(trades: list[ClosedTrade]) -> dict[str, float]:
+    """Gross edge, what the fees take, and what is left: shows whether the signal or the fee is the problem."""
+    rs = [float(t.r) for t in trades]
+    n = max(1, len(rs))
+    net, cost = sum(rs) / n, sum(t.cost_r for t in trades) / n
+    return {"trades": len(rs), "gross_r": net + cost, "cost_r": cost, "expectancy_r": net, "t_score": edge.t_score(rs)}
+
+
 def by_setup(trades: list[ClosedTrade]) -> dict[str, dict[str, float]]:
-    out: dict[str, list[float]] = {}
-    for t in trades:
-        out.setdefault(t.setup, []).append(float(t.r))
-    return {s: {"trades": len(rs), "expectancy_r": sum(rs) / len(rs), "t_score": edge.t_score(rs)}
-            for s, rs in sorted(out.items())}
+    return {s: score([t for t in trades if t.setup == s]) for s in sorted({t.setup for t in trades})}
 
 
 def verdict(stats: dict[str, Any], stage: str | None) -> tuple[str, str]:
@@ -54,12 +58,17 @@ def render(r: dict[str, Any]) -> str:
         f"**{r['verdict_text']}**", "",
         f"Periode: {r['days']} dagen · symbolen: {', '.join(r['symbols'])} · fees maker/taker "
         f"{_nl(r['fees'][0] * 100)} % / {_nl(r['fees'][1] * 100)} %", "",
-        "## Per setup (backtest, na kosten)", "",
-        "| setup | trades | gemiddeld per trade | t-score |", "|---|---|---|---|",
-        *[f"| {s} | {v['trades']} | {_nl(v['expectancy_r'], 3, True)} R | {_nl(v['t_score'])} |"
-          for s, v in r["by_setup"].items()],
+        "## Per setup", "",
+        "Alle signalen die KOLIBRI's andere filters halen, ook zonder bewezen edge. Bruto = wat het signaal waard is;"
+        " kosten = fees. Bruto rond 0 = geen edge; bruto positief maar netto negatief = de fees zijn het probleem.", "",
+        "| setup | trades | bruto | kosten | netto per trade | t-score |", "|---|---|---|---|---|---|",
+        *[f"| {s} | {v['trades']} | {_nl(v['gross_r'], 3, True)} R | {_nl(v['cost_r'], 3)} R "
+          f"| {_nl(v['expectancy_r'], 3, True)} R | {_nl(v['t_score'])} |" for s, v in r["by_setup"].items()],
+        "", f"Met de huidige instellingen (inclusief de eis op verwachte winst) handelt KOLIBRI hiervan "
+        f"{r['gated_trades']} trades.",
         "", "## GOD MODE-regels kaal gehandeld (E_gm, zonder KOLIBRI-filters)", "",
-        (f"{r['gm_raw']['trades']} trades, {_nl(r['gm_raw']['expectancy_r'], 3, True)} R per trade, "
+        (f"{r['gm_raw']['trades']} trades: bruto {_nl(r['gm_raw']['gross_r'], 3, True)} R, kosten "
+         f"{_nl(r['gm_raw']['cost_r'], 3)} R, netto {_nl(r['gm_raw']['expectancy_r'], 3, True)} R per trade, "
          f"t-score {_nl(r['gm_raw']['t_score'])}." if r["gm_raw"]["trades"] else "Geen trades."),
         "", "## Casino-checklist (alle backtest-trades)", "",
         *[f"- {'✅' if c['pass'] else '❌'} {c['q']}: **{c['value']}** (regel: {c['rule']})" for c in q["checklist"]],
@@ -72,9 +81,11 @@ def render(r: dict[str, Any]) -> str:
 def research(cfg: Config, bars: dict[str, list[Bar]], days: int, skip_optimize: bool = False,
              out_dir: str = "data") -> dict[str, Any]:
     from kolibri.auditor.graduation import build_report, write_report
-    from kolibri.auditor.optimize import optimize, write_optimize_report
+    from kolibri.auditor.optimize import EXPLORE, optimize, write_optimize_report
 
-    res = run(cfg, bars)
+    gated = run(cfg, bars)
+    # unproven setups are blocked by the expected-R gate: judge them with that gate open, or nothing is measured
+    res = gated if len(gated.trades) >= MIN_TRADES else run(with_overrides(cfg, EXPLORE), bars)
     raw = run(with_overrides(cfg, {"strategy.raw_setups": ["E_gm"]}), bars)
     gm = [t for t in raw.trades if t.setup == "E_gm"]
     opt_text = "overgeslagen (--skip-optimize)"
@@ -88,13 +99,12 @@ def research(cfg: Config, bars: dict[str, list[Bar]], days: int, skip_optimize: 
     rep = build_report(cfg, bars, paper, False, live)
     write_report(rep, cfg.graduation.report_path)
     level, text = verdict(res.stats, rep["stage"])
-    rs = [float(t.r) for t in gm]
     result = {
         "verdict": level, "verdict_text": text, "days": days, "symbols": list(cfg.symbols),
         "fees": [float(cfg.venue_cfg.maker), float(cfg.venue_cfg.taker)],
         "stats": {k: v for k, v in res.stats.items() if not k.startswith("by_")},
         "by_setup": by_setup(res.trades),
-        "gm_raw": {"trades": len(gm), "expectancy_r": sum(rs) / len(rs) if rs else 0.0, "t_score": edge.t_score(rs)},
+        "gated_trades": len(gated.trades), "gm_raw": score(gm),
         "rejections": res.rejections, "optimizer": opt_text, "stage": rep["stage"],
         "casino": quant(_dicts(res.trades), cfg, rep),
     }

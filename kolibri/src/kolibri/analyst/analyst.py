@@ -374,15 +374,18 @@ class Analyst:
         frac = cfg.strategy.tp1_fraction
         tp1_r = abs(c.tp1 - c.entry) / risk
         rest_r = (abs(c.tp2 - c.entry) / risk) if c.tp2 is not None else cfg.strategy.runner_expected_r
-        reward = tp1_r if c.full_exit else frac * tp1_r + (1 - frac) * rest_r  # expected gross R if it works
-        gross = reward * risk  # the gross target distance, weighted over the TP1 part and the 4h target part
+        # distance filter only: how far the targets are, not how likely they are
+        gross = (tp1_r if c.full_exit else frac * tp1_r + (1 - frac) * rest_r) * risk
         if not raw and gross < g.cost_multiple * cost:
             return rej("4_cost", f"target {gross:.6g} < {g.cost_multiple}x cost {cost:.6g}")
         cost_r = cost / risk
         prior = g.win_prob_by_setup.get(c.setup, g.win_prob_prior)
         p = min(Decimal("0.9"), max(Decimal("0.05"),
                 prior + g.win_prob_per_score_pt * Decimal(repr(sc - g.score_threshold))))
-        exp_r = p * reward - (1 - p) - cost_r
+        # p = chance to reach +1R before the stop. A target t R away is hit less often, about 2p / (1 + t), so
+        # its value does not grow with distance: every exit plan is worth 2p - 1 gross. (Paying p for a 42R
+        # target made hopeless trades look like +10R.)
+        exp_r = 2 * p - 1 - cost_r
         if not raw and exp_r < g.min_net_r:
             return rej("4_net_r", f"E[R]={exp_r:.3f}")
         # 5. data health

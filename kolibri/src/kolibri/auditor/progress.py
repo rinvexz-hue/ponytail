@@ -135,7 +135,8 @@ def quant(trades: list[dict[str, Any]], cfg: Config, rep: dict[str, Any]) -> dic
         item("Geen geluk: t-score", t >= req_t, _nl(t),
              f"minstens {_nl(req_t, 1)} ({cfg.graduation.ideas_tested} ideeën geteld)"),
         item("Getest op data die het ontwerp niet kende", unseen and bool(pos_windows),
-             ("na de AI-trainingsgrens" if unseen else "deels vóór de AI-trainingsgrens") if wf else "geen rapport",
+             "geen rapport" if not wf else "deels vóór de AI-trainingsgrens" if not unseen
+             else "ja" if pos_windows else "te weinig winstgevende tijdvakken",
              "walk-forward, na juli 2026, ≥ 3 winstgevende tijdvakken"),
         item("Inzet per trade ≤ halve Kelly", n > 0 and risk <= half_kelly,
              f"{_nl(risk * 100)} % vs {_nl(half_kelly * 100)} %", "Kelly met 2 punten lagere winkans, gehalveerd"),

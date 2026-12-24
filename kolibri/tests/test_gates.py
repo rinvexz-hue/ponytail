@@ -166,3 +166,13 @@ def test_4h_level_sets_the_final_target(cfg: Config) -> None:
     mr = feat(close=99.2, vwap=101.0, hi_4h=100.5)  # mean reversion: the nearer of VWAP and the 4h level
     c3 = build_candidate(mr, "B_meanrev", LONG, (98.6, 101.0, False), cfg.symbol_specs["ETHEUR"], cfg)
     assert c3.tp2 == D("100.47")
+
+
+def test_a_far_target_does_not_make_a_trade_look_better(cfg: Config) -> None:
+    """Regression: a 42R target was priced as likely as a 1R target, so trades costing 2R looked like +10R."""
+    c = cheap(cfg)
+    near, far = (_eval(c, feat(hi_4h=h)) for h in (103.0, 115.0))
+    assert isinstance(near, Intent) and isinstance(far, Intent)
+    assert near.expected_net_r == far.expected_net_r < 1  # gross value is 2p - 1, whatever the distance
+    fees = {"venues.kraken.maker_fee": "0.004", "venues.kraken.taker_fee": "0.008"}
+    assert gate_of(_eval(with_overrides(cfg, fees), feat(hi_4h=200.0))) == "4_net_r"  # far enough for 4_cost, still no

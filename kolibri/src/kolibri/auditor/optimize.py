@@ -6,8 +6,10 @@
 3. Scores are smoothed over grid neighbours, so an isolated lucky peak loses to a stable plateau.
 4. The winner must beat the current config by a margin on the research data AND not lose on the
    holdout; otherwise the advice is "keep the current values". No change is a valid outcome.
-5. Win probabilities per setup are calibrated from the research trades (shrunk toward 50 %),
-   replacing the hand-set prior in the expected-R gate.
+5. The chance to reach +1R is calibrated per setup from the measured gross edge of the research
+   trades (shrunk toward 50 % = no edge), replacing the hand-set prior in the expected-R gate.
+Research runs with that gate open (EXPLORE): otherwise an uncalibrated setup never trades and can
+never be measured.
 The result is only a proposal: `--apply` writes config/local.yaml, and graduation must then pass
 again because the config fingerprint changes."""
 
@@ -38,6 +40,7 @@ GRID: dict[str, list[Any]] = {
     "gates.score_threshold": [65, 70, 75],
 }
 MIN_CALIB_TRADES = 30  # fewer trades for a setup: keep the configured prior
+EXPLORE = {"gates.min_net_r": "-1000"}  # measure setups instead of assuming their edge
 SHRINK_TRADES = 20  # calibration pseudo-trades at 50 %: small samples stay near the prior
 MARGIN_R = 0.05  # the winner must beat the current config by this much (robust score, in R)
 EMBARGO_MS = 1440 * 60_000  # one day between the data a choice was made on and the data that judges it
@@ -79,8 +82,8 @@ def calibrate(cfg: Config, trades: list[ClosedTrade], scores: dict[str, list[flo
         ts = [t for t in trades if t.setup == setup]
         if len(ts) < MIN_CALIB_TRADES:
             continue
-        wins = sum(1 for t in ts if t.pnl > 0)
-        shrunk = (wins + SHRINK_TRADES * 0.5) / (len(ts) + SHRINK_TRADES)
+        gross = [float(t.r) + t.cost_r for t in ts]  # the gate subtracts costs itself
+        shrunk = (1 + sum(gross) / (len(ts) + SHRINK_TRADES)) / 2  # gross E[R] = 2p - 1
         avg_score = statistics.mean(scores.get(setup) or [float(g.score_threshold)])
         prior = shrunk - float(g.win_prob_per_score_pt) * (avg_score - float(g.score_threshold))
         out[setup] = f"{min(0.85, max(0.15, prior)):.3f}"
@@ -104,7 +107,7 @@ def optimize(cfg: Config, bars: dict[str, list[Bar]], folds: int = 4, holdout_fr
     keys = list(GRID)
     current = {k: str(get_path(cfg, k)).removesuffix(".0") for k in keys}
     combos = [{k: str(v) for k, v in zip(keys, vals, strict=True)} for vals in product(*GRID.values())]
-    cfgs = [with_overrides(cfg, c) for c in combos] + [cfg]
+    cfgs = [with_overrides(cfg, c | EXPLORE) for c in combos] + [with_overrides(cfg, EXPLORE)]
     with ProcessPoolExecutor(workers, initializer=_init, initargs=(_slice(bars, t0, split),)) as pool:
         results = list(pool.map(_run, cfgs))
 
@@ -127,7 +130,7 @@ def optimize(cfg: Config, bars: dict[str, list[Bar]], folds: int = 4, holdout_fr
 
     best_cfg = cfgs[best]
     h_best, n_best = holdout_exp(best_cfg)
-    h_cur, n_cur = holdout_exp(cfg)
+    h_cur, n_cur = holdout_exp(cfgs[-1])
     accept = (combos[best] != current and math.isfinite(scored[best][0])
               and scored[best][0] >= (cur_score if math.isfinite(cur_score) else -math.inf) + MARGIN_R
               and h_best > 0 and h_best >= h_cur)

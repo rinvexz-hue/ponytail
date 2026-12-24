@@ -184,7 +184,7 @@ def _edge_checks(trades: list[ClosedTrade], cfg: Config) -> list[dict[str, Any]]
     """Casino checks on the OOS trades: beat luck (t-score), survive a halved edge, size below Kelly."""
     g = cfg.graduation
     rs = [float(t.r) for t in trades]
-    costs = [float(t.fees * t.r / t.pnl) for t in trades if t.pnl and t.r]  # fees in R
+    costs = [t.cost_r for t in trades if t.pnl and t.r]  # fees in R
     net = statistics.mean(rs) if rs else 0.0
     cost = statistics.mean(costs) if costs else 0.0
     wins, losses = [r for r in rs if r > 0], [-r for r in rs if r < 0]

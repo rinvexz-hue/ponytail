@@ -17,6 +17,7 @@ from kolibri.core.config import Config
 from kolibri.core.journal import Journal
 from kolibri.core.models import Bar, ClosedTrade
 from kolibri.desk import Desk
+from kolibri.risk.officer import utc_week
 
 
 def bar_path(b: Bar) -> list[tuple[int, Decimal]]:
@@ -42,6 +43,7 @@ async def run_async(cfg: Config, bars: dict[str, list[Bar]], journal: Journal | 
         for b in series:
             by_ts.setdefault(b.open_ts, {})[sym] = b
     syms = sorted(bars)
+    rearms = 0
     for ts in sorted(by_ts):
         batch = by_ts[ts]
         paths = {s: bar_path(batch[s]) for s in syms if s in batch}
@@ -51,6 +53,13 @@ async def run_async(cfg: Config, bars: dict[str, list[Bar]], journal: Journal | 
                 broker.on_price(s, pts, px)
                 await desk.on_price(s, px, pts)
         await desk.on_bars(batch, ts + 60_000)
+        # Weekly / drawdown stops wait for a human. Nobody presses "Hervatten" in a backtest, so assume it
+        # happens at the start of the next week; else one bad week silently ends the test and a losing
+        # strategy looks like one that hardly trades.
+        halt = desk.risk.halt
+        if halt is not None and halt.get("until") is None and utc_week(ts) != utc_week(int(str(halt["since"]))):
+            desk.risk.rearm(ts)
+            rearms += 1
     # close anything still open at the last price so results are complete
     end = max(by_ts) + 60_000 if by_ts else 0
     await desk.exe.flatten_all("backtest_end", end)
@@ -63,7 +72,8 @@ async def run_async(cfg: Config, bars: dict[str, list[Bar]], journal: Journal | 
     for ev in j.query("rejection"):
         g = str(ev.data["gate"])
         rej[g] = rej.get(g, 0) + 1
-    return BacktestResult(desk.trades, curve, summarize(desk.trades, curve), rej, len(desk.intents))
+    stats = summarize(desk.trades, curve) | {"manual_rearms": rearms}
+    return BacktestResult(desk.trades, curve, stats, rej, len(desk.intents))
 
 
 def run(cfg: Config, bars: dict[str, list[Bar]], journal: Journal | None = None) -> BacktestResult:
