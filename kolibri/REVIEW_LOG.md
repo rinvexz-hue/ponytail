@@ -145,6 +145,8 @@ Synthetic 30-day backtest, `E_gm` raw (random-walk data, no edge by construction
 | 78 | Graduation | the luck bar used a hand-kept count of ideas; tuning a value and re-running until it passed was free | every config / setup tried is logged once in `data/ideas.jsonl` and raises the t-score bar | `test_every_new_idea_is_logged_once_and_raises_the_bar` |
 | 79 | Graduation | 14 days of paper was enough for real money | 30 days | config |
 | 80 | Checklist | nothing asked who is on the losing side; the unseen-data date was older than the AI that last changed the rules | payer named per setup; cutoff moved to October 2026 | `test_build_progress_and_standalone_dashboard` |
+| 81 | Dashboard | "Op koers" in green while nothing was released for real money; a phase with open warnings showed a green tick next to 0/3 | the title names the release state, also when the report belongs to another config; such a phase shows "!" and "3 nog nakijken" with the command to run | `test_build_progress_and_standalone_dashboard` |
+| 82 | Dashboard | Live desk was about six phone screens long | one line per coin, tap for details; a lost data feed stays visible when folded | browser check at 390 and 360 px |
 
 Every formula is checked against the guide's worked numbers: EV +7.50, break-even 42 %, win-rate band
 31–59 % at 50 trades, 1 057 trades to clear break-even, 50.4 % still down after 10 trades, Kelly 5.2 %

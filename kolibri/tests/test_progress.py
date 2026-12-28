@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,15 @@ def test_build_progress_and_standalone_dashboard(cfg: Config, tmp_path: Path,
     assert [x["cum_r"] for x in p["paper"]][-1] == pytest.approx(1.6) and p["live"] == []
     assert p["direction"]["level"] == "good" and p["direction"]["source"] == "paper"
     assert p["phases"][0]["status"] == "todo" and p["next_step"].startswith("kolibri download")
+    # good trades never read as a release: only a graduation report for this exact config changes the title
+    assert p["direction"]["title"] == "Op koers, nog niet klaar voor echt geld"
+    report = Path(c.graduation.report_path)
+    for stage, fingerprint, title in (("live", "old", "Op koers, nog niet klaar voor echt geld"),
+                                      ("canary", c.fingerprint(), "Op koers, nu alleen kleine orders"),
+                                      ("live", c.fingerprint(), "Op koers")):
+        report.write_text(json.dumps({"stage": stage, "config_fingerprint": fingerprint}))
+        assert build_progress(c)["direction"]["title"] == title
+    report.unlink()
     monkeypatch.setenv("DASHBOARD_TOKEN", "x" * 32)
     client = TestClient(create_app(None, c))
     ok = {"Authorization": "Bearer " + "x" * 32}

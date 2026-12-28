@@ -106,7 +106,20 @@ dl.glossary dt { font-weight: 700; } dl.glossary dd { margin: 2px 0 0; color: va
   table.cards td.why { grid-column: 1 / -1; order: -1; }  /* the most important line first */
   table.cards td.head { order: -2; }
   .scroll { overflow: visible; }
+  /* markets: one line per coin, tap for the rest; a lost data feed always stays visible */
+  table.fold tr { position: relative; grid-template-columns: auto 1fr 16px; align-items: center; }
+  table.fold td { grid-column: 1 / -1; }
+  table.fold td.head { grid-column: 1; } table.fold td.why { grid-column: 2; order: -2; justify-self: end; text-align: right; }
+  table.fold td.why::before, table.fold tr:not(.open) td.why small, table.fold tr:not(.open) td.head small { display: none; }
+  table.fold tr:not(.open) td:not(.head, .why, .lost) { display: none; }
+  table.fold button { display: block; position: static; grid-column: 3; min-height: 0; padding: 0; border: 0; background: none; color: var(--orange); }
+  table.fold button::before { content: "▸"; display: block; transition: transform .15s; }
+  table.fold button[aria-expanded="true"]::before { transform: rotate(90deg); }
+  table.fold button::after { content: ""; position: absolute; inset: 0; }
+  table.fold td.tap { grid-column: 3; order: -2; display: block !important; }
 }
+td.tap { width: 0; padding: 0; }
+@media (min-width: 641px) { td.tap button { display: none; } }
 /* 4h range: where price sits between the nearest 4h support and resistance */
 .range { position: relative; height: 8px; min-width: 120px; margin: 8px 0 4px; border-radius: 4px;
   background: linear-gradient(90deg, rgba(95,211,154,.35), rgba(255,140,50,.35)); }
@@ -142,7 +155,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .step .dot { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 800;
   border: 2px solid var(--forest-500); color: var(--mist); }
 .step.done .dot { background: var(--mint); border-color: var(--mint); color: var(--forest-950); }
-.step.current .dot { border-color: var(--orange); color: var(--orange); }
+.step.current .dot, .step.review .dot { border-color: var(--orange); color: var(--orange); }
 .step > div { min-width: 0; overflow-wrap: anywhere; }
 .step b { display: block; } .step ul { margin: 6px 0 0; padding-left: 18px; color: var(--mist); font-size: 12.5px; }
 .step li.ok::marker { content: "✓  "; color: var(--mint); } .step li.no::marker { content: "✗  "; color: var(--orange); }
@@ -283,8 +296,8 @@ main > section:nth-child(2) { animation-delay: .05s; } main > section:nth-child(
   <section class="wide">
     <h2>Markten nu</h2>
     <p class="lead">Top-down per munt: eerst de 4-uurs grafiek (richting en ruimte tot de volgende top/bodem), dan de 15-minuten grafiek (marktfase en instapsignaal). "Geen signaal" is normaal: er wordt alleen gehandeld als beide tijdframes het eens zijn en alle controles slagen.</p>
-    <div class="scroll"><table class="cards">
-      <thead><tr><th>Munt</th><th>4 uur · richting</th><th>4 uur · steun ↔ weerstand</th><th>15 min · marktfase</th><th>Waarom (nog) geen trade</th><th>Datafeed</th><th title="Hoe lang geleden de laatste koers binnenkwam">Laatste data</th></tr></thead>
+    <div class="scroll"><table class="cards fold">
+      <thead><tr><th>Munt</th><th>4 uur · richting</th><th>4 uur · steun ↔ weerstand</th><th>15 min · marktfase</th><th>Waarom (nog) geen trade</th><th>Datafeed</th><th title="Hoe lang geleden de laatste koers binnenkwam">Laatste data</th><th class="tap" aria-hidden="true"></th></tr></thead>
       <tbody id="syms"></tbody></table></div>
   </section>
 
@@ -514,7 +527,7 @@ main > section:nth-child(2) { animation-delay: .05s; } main > section:nth-child(
 
   <section class="wide">
     <h2>Stappenplan naar live</h2>
-    <p class="lead">Waar je nu bent op de weg naar live geld (zie LIVE_TESTPLAN.md). De oranje stap is waar je nu mee bezig bent; ✗ = wat nog ontbreekt.</p>
+    <p class="lead">Waar je nu bent op de weg naar live geld (zie LIVE_TESTPLAN.md). De omrande stap is waar je nu mee bezig bent; ✗ = ontbreekt en houdt je tegen, ! = houdt je niet tegen, maar kijk het na.</p>
     <ol class="steps" id="steps"></ol>
   </section>
 
@@ -638,6 +651,12 @@ function kpis(s) {
 }
 
 let QUOTE = "";
+const OPEN = new Set();  // coins unfolded on the phone; kept here so a refresh does not close them
+$("syms").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-coin]"); if (!b) return;
+  const k = b.dataset.coin, open = !OPEN.has(k);
+  OPEN[open ? "add" : "delete"](k); b.setAttribute("aria-expanded", open); b.closest("tr").classList.toggle("open", open);
+});
 function headerChips(s) {
   const live = s.mode === "live";
   $("mode").className = "chip " + (live ? "crit" : "good");
@@ -669,14 +688,15 @@ function render(s) {
         <div class="range-lbl"><span>${dn ? `<b>${signed((c.lo_4h / c.close - 1) * 100, 1)}%</b> steun` : "geen steun"}</span>
         <span>${up ? `weerstand <b>${signed((c.hi_4h / c.close - 1) * 100, 1)}%</b>` : "vrije ruimte ↑"}</span></div>`;
     }
-    return `<tr><td class="head"><b>${esc(k.replace(QUOTE, ""))}</b><small>${esc(k)}</small></td>
+    return `<tr class="${OPEN.has(k) ? "open" : ""}"><td class="head"><b>${esc(k.replace(QUOTE, ""))}</b><small>${esc(k)}</small></td>
       <td data-label="4 uur · richting"><span class="chip ${tc}">${tn}</span><small>${esc(th)}</small></td>
       <td data-label="4 uur · steun ↔ weerstand" class="full">${room}</td>
       <td data-label="15 min · marktfase"><span class="chip ${rc}">${rn}</span><small>${esc(REGIME_HELP[s.regimes[k]] || "")}</small></td>
       <td data-label="Waarom (nog) geen trade" class="why"><span class="chip ${gc}">${esc(gn)}</span><small>${esc(gh)}</small></td>
-      <td data-label="Datafeed"><span class="chip ${h.connected ? "good" : "crit"}">${h.connected ? "Verbonden" : "Verbroken"}</span></td>
-      <td data-label="Laatste data">${h.tick_age_s == null ? "—" : nl(h.tick_age_s, 1) + " s"}</td></tr>`;
-  }).join("") || `<tr><td colspan="7" class="muted">Wachten op marktdata…</td></tr>`;
+      <td data-label="Datafeed" class="${h.connected ? "" : "lost"}"><span class="chip ${h.connected ? "good" : "crit"}">${h.connected ? "Verbonden" : "Verbroken"}</span></td>
+      <td data-label="Laatste data">${h.tick_age_s == null ? "—" : nl(h.tick_age_s, 1) + " s"}</td>
+      <td class="tap"><button data-coin="${esc(k)}" aria-expanded="${OPEN.has(k)}" aria-label="Details van ${esc(k.replace(QUOTE, ""))}"></button></td></tr>`;
+  }).join("") || `<tr><td colspan="8" class="muted">Wachten op marktdata…</td></tr>`;
 
   $H("pos").html = (s.positions || []).length ? s.positions.map(p => `<tr>
       <td class="head"><b>${esc(p.symbol.replace(QUOTE, ""))}</b></td>
@@ -755,10 +775,10 @@ function renderProgress(p) {
     ${d.level === "warn" || d.level === "bad"
       ? " · Volgende stap: <b>blijf in de huidige fase</b> (niet opschalen of live gaan tot het oordeel weer groen is)"
       : p.next_step ? ` · Volgende stap: <code>${esc(p.next_step)}</code>` : ""}</p>`;
-  $H("steps").html = p.phases.map((ph, i) => `<li class="step ${ph.status === "done" ? "done" : i === p.current_phase ? "current" : ""}">
-    <div class="dot">${ph.status === "done" ? "✓" : i + 1}</div>
-    <div><b>${esc(ph.title.replace(/^\d+\.\s*/, ""))}</b><ul>${ph.items.map(it => `<li class="${it.ok ? "ok" : it.ok === false ? "no" : "warn"}">${esc(it.text)}${it.ok === false && it.fix ? ` <small class="muted">→ ${esc(it.fix)}</small>` : ""}</li>`).join("")}</ul></div>
-    <span class="count">${ph.done}/${ph.total}</span></li>`).join("");
+  $H("steps").html = p.phases.map((ph, i) => { const todo = ph.items.filter(it => it.ok == null).length, check = ph.status === "done" && todo; return `<li class="step ${check ? "review" : ph.status === "done" ? "done" : i === p.current_phase ? "current" : ""}">
+    <div class="dot">${check ? "!" : ph.status === "done" ? "✓" : i + 1}</div>
+    <div><b>${esc(ph.title.replace(/^\d+\.\s*/, ""))}</b><ul>${ph.items.map(it => `<li class="${it.ok ? "ok" : it.ok === false ? "no" : "warn"}">${esc(it.text.replace(/(\d)\.(\d)/g, "$1,$2"))}${!it.ok && it.fix ? ` <small class="muted">→ ${esc(it.fix)}</small>` : ""}</li>`).join("")}</ul></div>
+    <span class="count">${check ? `${todo} nog nakijken` : `${ph.done}/${ph.total}`}</span></li>`; }).join("");
 
   const pick = (arr, key) => arr.map((t, i) => [i + 1, t[key]]).filter(q => q[1] != null);
   const ser = [{ name: "Paper", color: "var(--orange)", points: pick(p.paper, "cum_r") },

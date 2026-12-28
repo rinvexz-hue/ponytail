@@ -224,19 +224,25 @@ def build_progress(cfg: Config) -> dict[str, Any]:
     # judge on canary/live once it has enough trades; until then paper is the better evidence
     use_live = len(live) >= MIN_JUDGE or not paper
     active = live if use_live else paper
+    stage = rep.get("stage", "none") if rep else "geen rapport"
+    fingerprint_ok = bool(rep) and rep.get("config_fingerprint") == cfg.fingerprint()
+    direction = judge([float(t["r"]) for t in active], baseline)
+    if direction["level"] == "good" and not (fingerprint_ok and stage == "live"):  # good trades are not a release
+        direction["title"] += (", nu alleen kleine orders" if fingerprint_ok and stage == "canary"
+                               else ", nog niet klaar voor echt geld")
     return {
         "phases": phases,
         "current_phase": current,
         "next_step": next_fix,
-        "stage": rep.get("stage", "none") if rep else "geen rapport",
+        "stage": stage,
         "verdict_text": rep.get("verdict", "") if rep else "",
-        "fingerprint_ok": bool(rep) and rep.get("config_fingerprint") == cfg.fingerprint(),
+        "fingerprint_ok": fingerprint_ok,
         "baseline_expectancy_r": baseline,
         "checks": checks,
         "paper": _series(paper),
         "live": _series(live),
         "quant": quant(active, cfg, rep) | {"source": "canary/live" if use_live else "paper"},
-        "direction": judge([float(t["r"]) for t in active], baseline) | {
+        "direction": direction | {
             "source": "canary/live" if use_live else "paper",
             "note": (f"canary/live: {len(live)} trades, oordeel volgt vanaf {MIN_JUDGE}"
                      if live and not use_live else "")},
